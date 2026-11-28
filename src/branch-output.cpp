@@ -66,6 +66,15 @@ static const char *findNegativeCropKey(obs_data_t *settings)
     return nullptr;
 }
 
+static constexpr uint32_t RUNNING_RECORDING = 1u << 0;
+static constexpr uint32_t RUNNING_REPLAY_BUFFER = 1u << 1;
+static_assert(MAX_SERVICES + 2 <= 32, "runningOutputs holds one bit per output type");
+
+static uint32_t runningStreamingBit(size_t index)
+{
+    return 1u << (index + 2);
+}
+
 // Returns the largest divisor of n that does not exceed limit, or 1 when no divisor above 1 does.
 static uint32_t largestDivisorUpTo(uint32_t n, unsigned long long limit)
 {
@@ -129,6 +138,8 @@ BranchOutput::BranchOutput(obs_data_t *settings, obs_source_t *source, QObject *
     for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
         audios[i] = {0};
     }
+
+    contextWeak = obs_source_get_weak_source(source);
 
     pthread_mutex_init_recursive(&outputMutex);
     pthread_mutex_init_recursive(&audioMutex);
@@ -803,6 +814,105 @@ void BranchOutput::stopOutput()
         streamingIndividualStopping = false;
 
         releaseInfrastructureIfIdle();
+    }
+}
+
+bool BranchOutput::OutputTypes::anyStreaming() const
+{
+    for (size_t i = 0; i < MAX_SERVICES; i++) {
+        if (streaming[i]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+BranchOutput::OutputTypes BranchOutput::enabledOutputTypes(obs_data_t *settings)
+{
+    OutputTypes types;
+    types.recording = isRecordingEnabled(settings);
+    types.replayBuffer = isReplayBufferEnabled(settings);
+
+    bool streamingGroupEnabled = isStreamingGroupEnabled(settings);
+    for (size_t i = 0; i < MAX_SERVICES; i++) {
+        types.streaming[i] = streamingGroupEnabled && isStreamingEnabled(settings, i);
+    }
+    return types;
+}
+
+BranchOutput::OutputTypes BranchOutput::runningOutputTypes() const
+{
+    auto mask = runningOutputs.load();
+
+    OutputTypes types;
+    types.recording = (mask & RUNNING_RECORDING) != 0;
+    types.replayBuffer = (mask & RUNNING_REPLAY_BUFFER) != 0;
+    for (size_t i = 0; i < MAX_SERVICES; i++) {
+        types.streaming[i] = (mask & runningStreamingBit(i)) != 0;
+    }
+    return types;
+}
+
+BranchOutput::OutputTypes BranchOutput::listedOutputTypes(obs_data_t *settings)
+{
+    auto types = enabledOutputTypes(settings);
+    auto running = runningOutputTypes();
+
+    types.recording = types.recording || running.recording;
+    types.replayBuffer = types.replayBuffer || running.replayBuffer;
+    for (size_t i = 0; i < MAX_SERVICES; i++) {
+        types.streaming[i] = types.streaming[i] || running.streaming[i];
+    }
+    return types;
+}
+
+void BranchOutput::updateRunningOutputs()
+{
+    uint32_t mask = 0;
+    if (recordingActive || recordingPending) {
+        mask |= RUNNING_RECORDING;
+    }
+    if (replayBufferActive) {
+        mask |= RUNNING_REPLAY_BUFFER;
+    }
+    for (size_t i = 0; i < MAX_SERVICES; i++) {
+        if (streamings[i].active) {
+            mask |= runningStreamingBit(i);
+        }
+    }
+
+    if (runningOutputs.exchange(mask) == mask) {
+        return;
+    }
+
+    auto *dock = loadStatusDock();
+    if (!dock) {
+        return;
+    }
+
+    // Queues a copy of the member weak reference, never this: the call can run after info.destroy.
+    OBSWeakSource weak = contextWeak.Get();
+    QMetaObject::invokeMethod(
+        dock, [weak]() { onRunningOutputsChanged(weak); }, Qt::QueuedConnection
+    );
+}
+
+void BranchOutput::onRunningOutputsChanged(obs_weak_source_t *weak)
+{
+    // The strong reference keeps info.destroy from running until the resync has finished.
+    OBSSourceAutoRelease source = obs_weak_source_get_source(weak);
+    if (!source) {
+        return;
+    }
+    auto *output = fromCallbackData(obs_obj_get_data(source));
+    if (!output) {
+        return;
+    }
+
+    output->syncHotkeys(nullptr);
+
+    if (auto *dock = loadStatusDock()) {
+        dock->syncOutputRows(weak);
     }
 }
 

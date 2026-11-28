@@ -54,6 +54,16 @@ enum RowOutputType {
     ROW_OUTPUT_REPLAY_BUFFER = 3,
 };
 
+struct OutputRowKey {
+    RowOutputType outputType;
+    size_t streamingIndex; // 0 unless outputType is ROW_OUTPUT_STREAMING
+
+    bool operator==(const OutputRowKey &other) const
+    {
+        return outputType == other.outputType && streamingIndex == other.streamingIndex;
+    }
+};
+
 struct BranchOutputInfo {
     bool isFilter = false; // false: Program Output
     QString sourceName;    // filter: parent source name; Program Output: the dock's input column text
@@ -305,6 +315,8 @@ class BranchOutputStatusDock : public QFrame {
 
     void update();
     void addRow(BranchOutput *output, size_t streamingIndex, RowOutputType outputType, size_t groupIndex = 0);
+    // The rows addOutput() creates for the output, in groupIndex order
+    QList<OutputRowKey> listRowKeys(BranchOutput *output);
     void addOutput(obs_weak_source_t *contextWeak);
     void updateOutputToggles(BranchOutput *output);
     void refreshOutputUuids();
@@ -362,6 +374,9 @@ public:
 
     // Callable from any thread while contextSource is alive
     void queueAddOutput(obs_source_t *contextSource);
+    // UI thread only. Rebuilds the rows of the output when they differ from its listed output types.
+    // Creates no row for an output that has none.
+    void syncOutputRows(obs_weak_source_t *contextWeak);
 
 public slots:
     void removeOutput(BranchOutput *output);

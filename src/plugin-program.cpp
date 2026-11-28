@@ -119,8 +119,6 @@ BranchOutputProgram::BranchOutputProgram(obs_data_t *settings, obs_source_t *sou
     // No bindings saved by an earlier version exist to harvest
     hotkeyHarvestPending = false;
 
-    contextWeak = obs_source_get_weak_source(contextSource);
-
     renamedSignal.Connect(
         obs_source_get_signal_handler(contextSource), "rename",
         [](void *data, calldata_t *cd) {
