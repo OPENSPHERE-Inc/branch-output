@@ -230,7 +230,7 @@ Rows without a note apply to both the filter and Program Outputs.
 | **Audio** | Takes up to `MAX_AUDIO_MIXES` tracks from `AudioCapture` (silence) or its subclasses, or from OBS's mixes. Without custom audio, the filter uses the filter audio and a Program Output uses master track 1. |
 | **Video** | Each output builds its video input in `setupVideoInput()`, called from `ensureInfrastructure()`. The filter uses an OBS view of its parent source (or of a crop scene or the filter input proxy), and a Program Output uses OBS's main video (direct path) or a view of the main texture proxy (proxy path). |
 | **UI** | Properties are built from the shared groups in `plugin-ui.cpp`, and the filter-specific options appear only when `hasFilterPipeline()` is true. The status dock (`BranchOutputStatusDock`) lists every output of the filters and Program Outputs, including replay buffer save buttons. |
-| **Hotkeys** | Registers hotkeys (pairs and single hotkeys) for enable/disable, split recording, pause/unpause, chapter markers, save replay buffer, and per-output enable/disable (streaming all slots and per slot, recording, replay buffer). `syncHotkeys()` registers/unregisters only the difference between the desired set (derived from settings) and the currently registered set. Bindings are captured into `hotkeyBindingsCache` before unregistering and persisted to the `hotkey_bindings` settings key; on registration they are restored from the cache when libobs restored nothing. The hotkey names and the cache keys end with the recorded UUID (`hotkeyCacheUuid`); when OBS 30.1 / 30.2 assign new source UUIDs on a scene collection duplication, the next hotkey operation re-keys the cache entries to the new UUID (`rekeyHotkeyBindingsCache()`). Renaming updates descriptions only. The filter registers them on its parent source, and a Program Output registers them as frontend hotkeys and also restores their assignments from the profile's `[Hotkeys]`. |
+| **Hotkeys** | Registers hotkeys (pairs and single hotkeys) for enable/disable, split recording, pause/unpause, chapter markers, save replay buffer, and per-output enable/disable (streaming all slots and per slot, recording, replay buffer). `syncHotkeys()` registers/unregisters only the difference between the desired set (derived from settings and the running outputs, see Modifying Hotkeys) and the currently registered set. Bindings are captured into `hotkeyBindingsCache` before unregistering and persisted to the `hotkey_bindings` settings key; on registration they are restored from the cache when libobs restored nothing. The hotkey names and the cache keys end with the recorded UUID (`hotkeyCacheUuid`); when OBS 30.1 / 30.2 assign new source UUIDs on a scene collection duplication, the next hotkey operation re-keys the cache entries to the new UUID (`rekeyHotkeyBindingsCache()`). Renaming updates descriptions only. The filter registers them on its parent source, and a Program Output registers them as frontend hotkeys and also restores their assignments from the profile's `[Hotkeys]`. |
 | **Interlock** | Can link output activation to OBS streaming, recording, virtual camera, replay buffer, or individual (per-output-type) states. The "Individual" mode maps each Branch Output type to its OBS counterpart independently. |
 | **Individual Start/Stop** | Allows streaming, recording, and replay buffer to be started/stopped independently via `ensureInfrastructure()` / `releaseInfrastructureIfIdle()` to separate shared resource lifecycle from individual output lifecycle. Per-output user intent is tracked via atomic flags (`streamingUserEnabled[]`, `recordingUserEnabled`, `replayBufferUserEnabled`). |
 | **Cropping** | Supports relative (margin) and absolute (region) video cropping with `CropRect` struct. Live preview via `CropRectPreviewRenderer`. |
@@ -249,7 +249,20 @@ Rows without a note apply to both the filter and Program Outputs.
   destroyed) guards only the output-list snapshot swap and is never nested with the others.
 - `audioMutex` protects audio capture pointers against concurrent release in `releaseInfrastructureIfIdle()`.
 - `QMutex` protects audio buffers in `AudioCapture`.
-- Atomic fields (`std::atomic<bool>` for `outputStarting`, `streamingUserEnabled[]`, `recordingUserEnabled`, `replayBufferUserEnabled`, `BranchOutputFilter::intervalTimerWanted`; `std::atomic<uint64_t>` for `reconnectAttemptingAt`, `startCount`, `recordingStartCount`, `recordingBytesStartCount`, `replayBufferStartCount`) eliminate data races from OBS signal callbacks.
+- Atomic fields (`std::atomic<bool>` for `outputStarting`, `streamingUserEnabled[]`,
+  `recordingUserEnabled`, `replayBufferUserEnabled`, `BranchOutputFilter::intervalTimerWanted`;
+  `std::atomic<uint64_t>` for `reconnectAttemptingAt`, `startCount`, `recordingStartCount`,
+  `recordingBytesStartCount`, `replayBufferStartCount`; `std::atomic<uint32_t>` for
+  `runningOutputs`) eliminate data races from OBS signal callbacks.
+- `runningOutputs` mirrors the running state of each output type (see Modifying the Status Dock),
+  one bit per output type, for readers that take no lock (through `listedOutputTypes()`): the dock
+  rows, the hotkey sync pass, and the all-slot streaming hotkey callbacks.
+  - `updateRunningOutputs()` rewrites it, and its caller holds `outputMutex`. When the value
+    changed, it queues `BranchOutput::onRunningOutputsChanged()` to the UI thread with the dock as
+    the context object, carrying a copy of the member `contextWeak`, never `this`.
+    Without a dock it queues nothing.
+  - `updateRunningOutputs()` takes no lock and calls no hotkey API, so it may be called from any
+    thread and with the plugin's mutexes held.
 - UI updates use `QMetaObject::invokeMethod` with `Qt::QueuedConnection` for thread safety.
 - UI thread only: `BranchOutputProgramManager`, `attach()` / `detach()` / `setSuspended()` /
   `beginRemoval()` / `openSettings()` of `BranchOutputProgram`,
@@ -415,6 +428,18 @@ Format is checked in CI via `.github/workflows/check-format.yaml` using reusable
   resolves with `obs_get_source_by_uuid()`.
   - Check it also when a script (Tools → Scripts) calls the procs from its
     `OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED` handler, which OBS calls before the dock's.
+- Verify, for both a filter and a Program Output, that turning the recording off and applying
+  while a streaming slot is in its initial connection keeps the recording row in the status dock
+  and the recording hotkeys in Settings → Hotkeys until the recording stops, and removes both when
+  it stops.
+  - Reproduce the initial connection with a streaming destination that accepts the TCP connection
+    but never answers the RTMP handshake.
+  - Check the same for turning the replay buffer off, and for lowering `service_count` below a
+    running streaming slot.
+  - Check that doing the same while the status dock is hidden leaves no row of the stopped output
+    when the dock is shown again.
+- Verify that turning an output type on and applying while the filter is disabled shows its row in
+  the status dock at once.
 
 ---
 
@@ -495,8 +520,25 @@ Release tags follow semver: `X.Y.Z` for stable, `X.Y.Z-beta`/`X.Y.Z-rc` for pre-
 - Thread-safe updates via `QMetaObject::invokeMethod`.
 - Reset records the Drop Frames / Sent Size baselines together with the output's start counts, and `OutputTableRow::update()` clears a baseline when its start count has changed. Streaming slots increment `startCount` in the "activate" handler; recording and replay buffer increment `recordingStartCount` / `replayBufferStartCount` right after a successful `obs_output_start()`, in the same `outputMutex` critical section. The recording's Sent Size baseline follows `recordingBytesStartCount` instead, which only a start that restarts the byte count from 0 increments (`mp4_output` / `mov_output` keep it across a stop / start of the same object). Any new path that starts a recording or replay buffer output must increment, the same way, each count whose counters that start restarts from 0.
 - `addOutput()` creates the rows of an output, and `removeOutput()` removes them.
-  - An output gets one row for the recording, one for the replay buffer, and one per enabled
-    streaming slot, or a single "None" row when none of them is enabled.
+  - An output gets rows for its listed output types (`listedOutputTypes()`): the output types
+    enabled in the applied settings (`getAppliedSettings()`) and the output types still running.
+    - Running means `recordingActive || recordingPending` for the recording, `replayBufferActive`
+      for the replay buffer, and `streamings[i].active` (reconnecting included) for streaming
+      slot i, the same outputs `restartOutput()` stops.
+    - A row of an output type that Apply turned off stays while its output still runs (for example
+      while the restart is deferred), and goes when the output stops.
+    - An enabled output type gets its row at once, even when its output is not running (filter
+      disabled, interlock condition not met, or per-output checkbox off).
+  - The rows are, in this order, one for the recording, one for the replay buffer, and one per
+    listed streaming slot, or a single "None" row when no output type is listed.
+    - `groupIndex` numbers them in this order, kept rows included, so every output has a row with
+      `groupIndex` 0.
+    - `listRowKeys()` gives this list, and both `addOutput()` and `syncOutputRows()` use it.
+  - When the running state changes, `BranchOutput::onRunningOutputsChanged()` (see Threading
+    Model) resolves the weak reference, resyncs the hotkeys, and calls `syncOutputRows()`.
+    - `syncOutputRows()` rebuilds the rows with `addOutput()` only when the output's rows differ
+      from `listRowKeys()`, and creates no row for an output that has none.
+    - The call is a queued event, not a dock timer tick, so it also runs while the dock is hidden.
   - Callers use `queueAddOutput(contextSource)`, which can be called from any thread and queues
     `addOutput()` with the weak reference of the context source.
     - `addOutput()` resolves the weak reference and does nothing when the source is gone; it holds
@@ -698,6 +740,19 @@ Release tags follow semver: `X.Y.Z` for stable, `X.Y.Z-beta`/`X.Y.Z-rc` for pre-
 - Wire it into the sync function of the group it belongs to (`syncFilterToggleHotkeys()` / `syncStreamingAllHotkeys()` / `syncStreamingSlotHotkeys()` / `syncRecordingHotkeys()` / `syncReplayBufferHotkeys()`), plus `captureRegisteredHotkeyBindings()` and `updateHotkeyDescriptions()`.
 - A group is registered and unregistered as a unit, and its registration state is decided by one representative ID. Register the representative first and abort the group when it fails.
 - When adding a new group, wire it into both `syncHotkeyGroups()` and `unregisterAllHotkeys()`.
+- `syncHotkeyGroups()` registers a group while its output type is listed (`listedOutputTypes()`):
+  enabled in the settings it is given, or still running (see Modifying the Status Dock).
+  - The all-slot streaming group is desired while any streaming slot is listed, and the filter
+    toggle group is always registered.
+  - The sync pass reads the running state, and for `syncHotkeys(nullptr)` the applied snapshot
+    (`appliedSettings.get()`), inside the `obs_hotkey_update_atomic()` callback, so that a later
+    pass is never undone by older inputs.
+  - It reads the running state from `runningOutputs` and does not take `outputMutex`: on OBS
+    30.1–32.x, creating a `replay_buffer` output takes the hotkey mutex while `outputMutex` is
+    held.
+  - When the running state changes, `onRunningOutputsChanged()` calls `syncHotkeys(nullptr)` on
+    the UI thread, with no plugin lock held and a strong reference to the context source, so the
+    groups of an output type that Apply turned off stay until its output stops.
 - Register through `registerHotkeyWithRestore()` / `registerHotkeyPairWithRestore()` and unregister
   through `unregisterHotkeyWithCapture()` / `unregisterHotkeyPairWithCapture()`.
   - Only the derived classes' hooks (`registerHotkey()` / `registerHotkeyPair()`) call the libobs
@@ -796,9 +851,13 @@ Release tags follow semver: `X.Y.Z` for stable, `X.Y.Z-beta`/`X.Y.Z-rc` for pre-
     object made by `getProperties()` is destroyed, it calls `updateCallback()` again with the live
     settings (a no-op by the comparison when nothing changed) and requests a save.
   - The status dock (`addOutput()`, `openOutputFolder()`) reads the snapshot through
-    `getAppliedSettings()`, so its rows and folder button follow the last applied settings
-    (`appliedSettings`), not `activeSettings`, the snapshot the running outputs were built from
-    (recorded by `ensureInfrastructure()`); the two differ while a restart is deferred.
+    `getAppliedSettings()`, that is the last applied settings (`appliedSettings`), not
+    `activeSettings`, the snapshot the running outputs were built from (recorded by
+    `ensureInfrastructure()`); the two differ while a restart is deferred.
+    - The folder button follows the last applied settings.
+    - The rows follow the output types enabled in the last applied settings and the output types
+      still running (see Modifying the Status Dock), so the row of a running output that Apply
+      turned off stays until that output stops.
 - **Encoder compatibility** — The plugin maps "simple" encoder names to actual encoder IDs, with version-specific fallbacks (OBS 30 vs OBS 31). See `getSimpleVideoEncoder()` in `utils.hpp`.
 - **Memory management** — Use OBS RAII wrappers. Raw `bfree()` / `obs_data_release()` calls are error-prone.
 - **`.gitignore` uses allowlist pattern** — New top-level files/directories must be explicitly un-ignored with `!` prefix.
@@ -821,6 +880,13 @@ Release tags follow semver: `X.Y.Z` for stable, `X.Y.Z-beta`/`X.Y.Z-rc` for pre-
       `obs_reset_video()` has already freed that `video_t`.
   - The direct path of a Program Output uses OBS's main video (`obs_get_video()`, with
     `videoOutputOwned` false), which must be neither stopped nor removed.
+- **Running state mirror** — any new path that changes the running state of an output type
+  (`recordingActive || recordingPending`, `replayBufferActive`, `streamings[i].active`) calls
+  `updateRunningOutputs()` after the write and before releasing `outputMutex`, the same way as the
+  existing start and stop paths; otherwise the dock rows and the hotkey groups miss the change.
+  - Stop paths also run in `info.destroy`, where libobs may already have freed the source's own
+    weak reference: do not call `obs_source_get_weak_source(contextSource)` there, and use the
+    member `contextWeak` that the `BranchOutput` constructor takes.
 - **Hotkey name strings** (`EnableFilter.<uuid>` etc.) must not be changed. Existing user assignments are matched by name.
   - Program Outputs use the same names with the UUID of their private source, and the profile's
     `[Hotkeys]` values are matched by these names as well.
