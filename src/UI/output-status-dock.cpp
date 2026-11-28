@@ -539,36 +539,72 @@ void BranchOutputStatusDock::addOutput(obs_weak_source_t *contextWeak)
     // even when the queued removeOutput() from removeCallback() runs after the deferred delete.
     connect(output, &QObject::destroyed, this, &BranchOutputStatusDock::onOutputDestroyed, Qt::UniqueConnection);
 
-    OBSDataAutoRelease settings = output->getAppliedSettings();
-
-    auto groupIndex = 0;
-
-    // Recording row
-    if (output->isRecordingEnabled(settings)) {
-        addRow(output, 0, ROW_OUTPUT_RECORDING, groupIndex++);
-    }
-
-    // Replay buffer row
-    if (output->isReplayBufferEnabled(settings)) {
-        addRow(output, 0, ROW_OUTPUT_REPLAY_BUFFER, groupIndex++);
-    }
-
-    // Streaming rows
-    if (output->isStreamingGroupEnabled(settings)) {
-        for (size_t i = 0; i < MAX_SERVICES; i++) {
-            if (output->isStreamingEnabled(settings, i)) {
-                addRow(output, i, ROW_OUTPUT_STREAMING, groupIndex++);
-            }
-        }
-    }
-
-    if (groupIndex == 0) {
-        // Add disabled row
-        addRow(output, 0, ROW_OUTPUT_NONE, groupIndex++);
+    size_t groupIndex = 0;
+    for (const auto &key : listRowKeys(output)) {
+        addRow(output, key.streamingIndex, key.outputType, groupIndex++);
     }
 
     sort();
     publishOutputListSnapshot();
+}
+
+QList<OutputRowKey> BranchOutputStatusDock::listRowKeys(BranchOutput *output)
+{
+    OBSDataAutoRelease settings = output->getAppliedSettings();
+    auto listed = output->listedOutputTypes(settings);
+
+    QList<OutputRowKey> keys;
+    if (listed.recording) {
+        keys.push_back({ROW_OUTPUT_RECORDING, 0});
+    }
+    if (listed.replayBuffer) {
+        keys.push_back({ROW_OUTPUT_REPLAY_BUFFER, 0});
+    }
+    for (size_t i = 0; i < MAX_SERVICES; i++) {
+        if (listed.streaming[i]) {
+            keys.push_back({ROW_OUTPUT_STREAMING, i});
+        }
+    }
+    if (keys.isEmpty()) {
+        keys.push_back({ROW_OUTPUT_NONE, 0});
+    }
+    return keys;
+}
+
+void BranchOutputStatusDock::syncOutputRows(obs_weak_source_t *contextWeak)
+{
+    OBSSourceAutoRelease contextSource = obs_weak_source_get_source(contextWeak);
+    if (!contextSource) {
+        return;
+    }
+    auto *output = BranchOutput::fromCallbackData(obs_obj_get_data(contextSource));
+    if (!output) {
+        return;
+    }
+
+    QList<OutputTableRow *> rows;
+    foreach (auto row, outputTableRows) {
+        if (row->branchOutput == output) {
+            rows.push_back(row);
+        }
+    }
+    if (rows.isEmpty()) {
+        return;
+    }
+
+    std::sort(rows.begin(), rows.end(), [](const OutputTableRow *a, const OutputTableRow *b) {
+        return a->groupIndex < b->groupIndex;
+    });
+    QList<OutputRowKey> currentKeys;
+    for (const auto row : rows) {
+        currentKeys.push_back({row->outputType, row->streamingIndex});
+    }
+
+    if (currentKeys == listRowKeys(output)) {
+        return;
+    }
+
+    addOutput(contextWeak);
 }
 
 void BranchOutputStatusDock::removeOutput(BranchOutput *output)

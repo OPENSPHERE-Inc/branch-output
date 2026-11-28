@@ -450,19 +450,20 @@ void BranchOutput::syncReplayBufferHotkeys(bool desired)
 }
 
 // Caller must hold the libobs hotkey mutex.
-// registerAll ignores the settings and treats every group as desired.
+// registerAll ignores the settings and treats every group as desired. Otherwise a group is desired
+// while its output type is listed: enabled in settings or still running.
 void BranchOutput::syncHotkeyGroups(obs_data_t *settings, bool registerAll)
 {
     syncFilterToggleHotkeys(true);
 
-    bool streaming = registerAll || isStreamingGroupEnabled(settings);
-    syncStreamingAllHotkeys(streaming);
+    auto listed = listedOutputTypes(settings);
+    syncStreamingAllHotkeys(registerAll || listed.anyStreaming());
     for (size_t i = 0; i < MAX_SERVICES; i++) {
-        syncStreamingSlotHotkeys(i, registerAll || (streaming && isStreamingEnabled(settings, i)));
+        syncStreamingSlotHotkeys(i, registerAll || listed.streaming[i]);
     }
 
-    syncRecordingHotkeys(registerAll || isRecordingEnabled(settings));
-    syncReplayBufferHotkeys(registerAll || isReplayBufferEnabled(settings));
+    syncRecordingHotkeys(registerAll || listed.recording);
+    syncReplayBufferHotkeys(registerAll || listed.replayBuffer);
 }
 
 // Caller must hold the libobs hotkey mutex.
@@ -607,12 +608,21 @@ void BranchOutput::syncHotkeys(obs_data_t *settings)
                 return;
             }
 
+            // Read inside the pass, as the running state is, so that a later pass is never undone
+            // by an older snapshot.
+            OBSDataAutoRelease applied;
+            obs_data_t *syncSettings = ctx->settings;
+            if (!syncSettings) {
+                applied = filter->appliedSettings.get();
+                syncSettings = applied;
+            }
+
             if (filter->hotkeyHarvestPending) {
-                filter->syncHotkeyGroups(ctx->settings, true);
+                filter->syncHotkeyGroups(syncSettings, true);
                 filter->hotkeyHarvestPending = false;
             }
 
-            filter->syncHotkeyGroups(ctx->settings, false);
+            filter->syncHotkeyGroups(syncSettings, false);
 
             filter->endHotkeyRegistration();
         },

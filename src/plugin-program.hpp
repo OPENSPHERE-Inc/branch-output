@@ -33,9 +33,8 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 class BranchOutputProgram : public BranchOutput {
     Q_OBJECT
 
-    QTimer *intervalTimer;                // UI thread. Exists only while attached.
-    OBSWeakSourceAutoRelease contextWeak; // Weak reference to contextSource
-    OBSSourceAutoRelease outputProxy;     // Guarded by outputMutex
+    QTimer *intervalTimer;            // UI thread. Exists only while attached.
+    OBSSourceAutoRelease outputProxy; // Guarded by outputMutex
     // OBS's video settings the current video input was built from. Guarded by outputMutex.
     // Meaningful only while videoOutput is set.
     obs_video_info builtVideoInfo = {};

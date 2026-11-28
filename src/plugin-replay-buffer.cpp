@@ -137,6 +137,7 @@ void BranchOutput::createAndStartReplayBuffer(obs_data_t *settings, OBSWeakOutpu
     if (obs_output_start(replayBufferOutput)) {
         replayBufferStartCount++;
         replayBufferActive = true;
+        updateRunningOutputs();
         acquireInputShowing();
         obs_log(LOG_INFO, "%s: Starting replay buffer succeeded", qUtf8Printable(name));
     } else {
@@ -163,6 +164,8 @@ void BranchOutput::stopReplayBufferOutput()
             replayBufferActive = false;
             obs_log(LOG_INFO, "%s: Stopping replay buffer succeeded", qUtf8Printable(name));
         }
+
+        updateRunningOutputs();
     }
 }
 
