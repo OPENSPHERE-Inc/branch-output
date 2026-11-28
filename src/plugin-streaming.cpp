@@ -326,6 +326,22 @@ bool BranchOutput::someStreamingsStarting()
     return false;
 }
 
+bool BranchOutput::someStreamingsAwaitingReconnectTimeout()
+{
+    pthread_mutex_lock(&outputMutex);
+    {
+        OBSMutexAutoUnlock locked(&outputMutex);
+
+        for (size_t i = 0; i < MAX_SERVICES; i++) {
+            if (streamings[i].active && streamings[i].output && obs_output_reconnecting(streamings[i].output) &&
+                !reconnectAttemptingTimedOut(i)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 int BranchOutput::countEnabledStreamings(obs_data_t *settings)
 {
     int count = 0;

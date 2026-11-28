@@ -345,6 +345,7 @@ protected:
     bool reconnectAttemptingTimedOut(size_t index = 0);
     bool reconnectStallDetected(size_t index = 0);
     bool someStreamingsStarting();
+    bool someStreamingsAwaitingReconnectTimeout();
     int countEnabledStreamings(obs_data_t *settings);
     int countAliveStreamings();
     int countActiveStreamings();
