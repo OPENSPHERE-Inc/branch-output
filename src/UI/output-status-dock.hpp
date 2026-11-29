@@ -66,6 +66,7 @@ class OutputTableCellItem : public QTableWidgetItem {
     enum ItemRole {
         ValueRole = Qt::UserRole,
         RowIdRole,
+        SortRankRole,
     };
 
 public:
@@ -73,6 +74,7 @@ public:
     ~OutputTableCellItem() {}
 
     bool operator<(const QTableWidgetItem &other) const override;
+    inline void setSortRank(int rank) { setData(SortRankRole, rank); }
     inline void setRowId(const QString &id) { setData(RowIdRole, id); }
     inline QString rowId() const { return data(RowIdRole).toString(); }
     inline QVariant value() const { return data(ValueRole); }
@@ -330,6 +332,8 @@ class BranchOutputStatusDock : public QFrame {
     int rowUnderPointer() const;
     void retargetHoveredRow();
     void resyncHoveredRow();
+    // Negative when a goes above b, positive when below, 0 when they tie
+    int compareRows(const OutputTableRow *a, const OutputTableRow *b) const;
 
     static void onOBSFrontendEvent(enum obs_frontend_event event, void *param);
     static void onEanbleAllHotkeyPressed(void *data, obs_hotkey_id id, obs_hotkey *hotkey, bool pressed);
@@ -425,6 +429,9 @@ class OutputTableRow : public QObject {
     bool refreshUuids();
     void updateRowId();
     void detachFromTable();
+    OutputTableCellItem *cellItem(int column) const;
+    int outputOrder() const;
+    void setSortRank(int rank);
 
     long double kbps = 0.0l;
 

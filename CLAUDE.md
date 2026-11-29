@@ -441,6 +441,10 @@ Format is checked in CI via `.github/workflows/check-format.yaml` using reusable
         and the recording that starts at the restart goes to the new path.
     - For a collapse or a return within the wait, a missing line or a check above that does not
       hold is a failure, not a reason to try again.
+- Verify that sorting the Status Dock by the Filter or Source column, in either order, lists the
+  rows of one filter or Program Output as Streaming 1 … Streaming 8, Recording, and Replay Buffer.
+  - The order holds whatever column was sorted before, including the Output column in ascending
+    and then descending order.
 - Verify that video cropping (both relative and absolute modes) produces the correct output resolution and content.
 - Verify that the crop preview rectangle displays correctly and is hidden when the properties dialog closes.
 - Verify that turning an output type off, applying, and turning it back on keeps its hotkey assignments, and that they survive an OBS restart.
@@ -613,6 +617,33 @@ Release tags follow semver: `X.Y.Z` for stable, `X.Y.Z-beta`/`X.Y.Z-rc` for pre-
   - Qt sends no HoverLeave while a context menu is open, so the band is dropped during the menu and
     derived again from the pointer position afterwards (`resyncHoveredRow()`), except on Wayland,
     where it stays dropped.
+- Row sorting (`sort()`):
+  - The dock decides the row order itself: `compareRows()` compares two rows, and
+    `std::stable_sort` sorts a copy of `outputTableRows`, which stays in the order the rows were
+    added.
+  - The keys are compared in this order: the value of the sort column, the Source name, the Filter
+    name, the context source UUID (`info.outputUuid`), and the Output.
+    - A key that is the sort column itself is skipped.
+    - Column values are compared as text (`ValueRole`, `QString::compare()`), so sorting by the
+      Output column compares its localized text.
+    - The Output key is an ordinal built from `outputType` and `streamingIndex`: Streaming 1–8,
+      Recording, Replay Buffer, then None.
+    - The Output key is always ascending, and the other keys follow the sort order.
+    - Rows that tie on every key keep their `outputTableRows` order.
+  - The column positions come from `OutputTableColumn` in `output-status-dock.cpp`.
+    - A new column with a cell item also needs a case in `OutputTableRow::cellItem()` and a line in
+      `OutputTableRow::setSortRank()`.
+  - `sort()` writes each row's position to the `SortRankRole` of all its cell items
+    (`OutputTableRow::setSortRank()`), and `OutputTableCellItem::operator<` compares that role.
+    - `sortItems()` is therefore always called with the Filter column in ascending order, and the
+      header's sort indicator is set back to `sortingColumnIndex` / `sortingOrder` afterwards.
+  - `sortItems()` emits `layoutChanged` even when no row moves, so `sort()` calls it only when
+    `OutputStatusTable::isSorted()` finds a row out of rank order.
+    - Keep this check: it is part of the workaround for #209, a crash on macOS during a sort while
+      an accessibility client is attached.
+  - `compareRows()` reads only the cell items, `info`, `outputType`, and `streamingIndex` of the
+    rows, never `row->branchOutput`, because `removeOutput()` calls `sort()` when the output may
+    already be deleted.
 - `addOutput()` / `removeOutput()`, row renames, and the UUID refresh on
   `OBS_FRONTEND_EVENT_SCENE_COLLECTION_LIST_CHANGED` /
   `OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED` publish the output-list snapshot through
