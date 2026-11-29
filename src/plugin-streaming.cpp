@@ -223,6 +223,7 @@ void BranchOutput::startStreamingOutput(size_t index)
     // Start streaming output
     if (obs_output_start(streamings[index].output)) {
         streamings[index].active = true;
+        updateRunningOutputs();
         acquireInputShowing();
         obs_log(LOG_INFO, "%s (%zu): Starting streaming output succeeded", qUtf8Printable(name), index);
     } else {
@@ -251,6 +252,8 @@ void BranchOutput::stopStreamingOutput(size_t index)
     streamings[index].outputStarting = false;
     streamings[index].active = false;
     streamings[index].stopping = false;
+
+    updateRunningOutputs();
 }
 
 void BranchOutput::reconnectStreamingOutput(size_t index)
@@ -603,8 +606,9 @@ void BranchOutput::onEnableAllStreamingHotkeyPressed(void *data, obs_hotkey_id, 
     }
 
     auto applied = filter->appliedSettings.get();
+    auto listed = filter->listedOutputTypes(applied);
     for (size_t i = 0; i < MAX_SERVICES; i++) {
-        if (filter->isStreamingEnabled(applied, i)) {
+        if (listed.streaming[i]) {
             filter->setStreamingUserEnabled(i, true);
         }
     }
@@ -622,8 +626,9 @@ void BranchOutput::onDisableAllStreamingHotkeyPressed(void *data, obs_hotkey_id,
     }
 
     auto applied = filter->appliedSettings.get();
+    auto listed = filter->listedOutputTypes(applied);
     for (size_t i = 0; i < MAX_SERVICES; i++) {
-        if (filter->isStreamingEnabled(applied, i)) {
+        if (listed.streaming[i]) {
             filter->setStreamingUserEnabled(i, false);
         }
     }
