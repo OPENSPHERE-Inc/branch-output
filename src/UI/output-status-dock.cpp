@@ -70,6 +70,8 @@ enum OutputTableColumn {
     COLUMN_COUNT,
 };
 
+static constexpr double NO_STAT_VALUE = -1.0;
+
 //--- OutputStatusTable class ---//
 
 // FIXME: Qt 6.11 crashes when QAccessibleTable drops its cached cell interfaces on a model change
@@ -893,6 +895,11 @@ static int compareText(const QString &a, const QString &b)
     return (result > 0) - (result < 0);
 }
 
+static int compareNumber(double a, double b)
+{
+    return (a > b) - (a < b);
+}
+
 int BranchOutputStatusDock::compareRows(const OutputTableRow *a, const OutputTableRow *b) const
 {
     auto compareColumn = [a, b](int column) {
@@ -901,7 +908,12 @@ int BranchOutputStatusDock::compareRows(const OutputTableRow *a, const OutputTab
         if (!itemA || !itemB) {
             return 0;
         }
-        return compareText(itemA->value().toString(), itemB->value().toString());
+        const QVariant valueA = itemA->value();
+        const QVariant valueB = itemB->value();
+        if (valueA.typeId() == QMetaType::Double && valueB.typeId() == QMetaType::Double) {
+            return compareNumber(valueA.toDouble(), valueB.toDouble());
+        }
+        return compareText(valueA.toString(), valueB.toString());
     };
 
     int result = compareColumn(sortingColumnIndex);
@@ -1522,9 +1534,10 @@ OutputTableRow::OutputTableRow(
         }
     });
 
-    droppedFrames = new LabelCell(rowId, "", parent);
-    megabytesSent = new LabelCell(rowId, "", parent);
-    bitrate = new LabelCell(rowId, "", parent);
+    droppedFrames = new LabelCell(rowId, parent);
+    megabytesSent = new LabelCell(rowId, parent);
+    bitrate = new LabelCell(rowId, parent);
+    clearStats();
 
     parent->outputTable->setRowCount(row + 1);
     parent->outputTable->setItem(row, COLUMN_FILTER, filterCell->item());
@@ -1775,9 +1788,7 @@ void OutputTableRow::update()
         status->setUnpauseRecordingButtonShow(false);
         status->setAddChapterToRecordingButtonShow(false);
         status->setSaveReplayBufferButtonShow(false);
-        droppedFrames->setTextValue("");
-        megabytesSent->setTextValue("");
-        bitrate->setTextValue("");
+        clearStats();
         return;
     }
 
@@ -1817,17 +1828,19 @@ void OutputTableRow::update()
         first_bytes = 0;
     }
 
-    long double num = (long double)(totalBytes - first_bytes) / (1024.0l * 1024.0l);
+    const uint64_t sentBytes = totalBytes - first_bytes;
+    long double num = (long double)sentBytes / (1024.0l * 1024.0l);
     const char *unit = "MiB";
     if (num > 1024) {
         num /= 1024;
         unit = "GiB";
     }
-    megabytesSent->setTextValue(
-        outputType != ROW_OUTPUT_NONE && outputType != ROW_OUTPUT_REPLAY_BUFFER
-            ? QString("%1 %2").arg((double)num, 0, 'f', 1).arg(unit)
-            : ""
-    );
+    if (outputType != ROW_OUTPUT_NONE && outputType != ROW_OUTPUT_REPLAY_BUFFER) {
+        const QString sentSizeStr = QString("%1 %2").arg((double)num, 0, 'f', 1).arg(unit);
+        megabytesSent->setTextValue(sentSizeStr, (double)sentBytes);
+    } else {
+        megabytesSent->setTextValue("", NO_STAT_VALUE);
+    }
 
     num = kbps;
     unit = "kb/s";
@@ -1835,11 +1848,12 @@ void OutputTableRow::update()
         num /= 1000;
         unit = "Mb/s";
     }
-    bitrate->setTextValue(
-        outputType != ROW_OUTPUT_NONE && outputType != ROW_OUTPUT_REPLAY_BUFFER
-            ? QString("%1 %2").arg((double)num, 0, 'f', 0).arg(unit)
-            : ""
-    );
+    if (outputType != ROW_OUTPUT_NONE && outputType != ROW_OUTPUT_REPLAY_BUFFER) {
+        const QString bitrateStr = QString("%1 %2").arg((double)num, 0, 'f', 0).arg(unit);
+        bitrate->setTextValue(bitrateStr, (double)kbps);
+    } else {
+        bitrate->setTextValue("", NO_STAT_VALUE);
+    }
 
     // Calculate statistics
     int total = output ? obs_output_get_total_frames(output) : 0;
@@ -1858,7 +1872,11 @@ void OutputTableRow::update()
     QString dropFramesStr =
         QString("%1 / %2 (%3%)")
             .arg(QString::number(dropped), QString::number(total), QString::number((double)num, 'f', 1));
-    droppedFrames->setTextValue(outputType != ROW_OUTPUT_NONE ? dropFramesStr : "");
+    if (outputType != ROW_OUTPUT_NONE) {
+        droppedFrames->setTextValue(dropFramesStr, (double)num);
+    } else {
+        droppedFrames->setTextValue("", NO_STAT_VALUE);
+    }
 
     if (num > 5.0l) {
         setThemeID(droppedFrames, "error", "text-danger");
@@ -1877,9 +1895,7 @@ void OutputTableRow::reset()
     // The strong ref defers the context source's destroy (stopOutput()) past the output access below
     OBSSourceAutoRelease contextSource = obs_weak_source_get_source(contextWeak);
     if (!contextSource) {
-        droppedFrames->setTextValue("");
-        megabytesSent->setTextValue("");
-        bitrate->setTextValue("");
+        clearStats();
         return;
     }
 
@@ -1914,9 +1930,7 @@ void OutputTableRow::reset()
     }
 
     if (!output) {
-        droppedFrames->setTextValue("");
-        megabytesSent->setTextValue("");
-        bitrate->setTextValue("");
+        clearStats();
         return;
     }
 
@@ -1925,14 +1939,21 @@ void OutputTableRow::reset()
     first_total = obs_output_get_total_frames(output);
     first_dropped = obs_output_get_frames_dropped(output);
     first_bytes = obs_output_get_total_bytes(output);
-    droppedFrames->setTextValue(QString("0 / 0 (0)"));
+    droppedFrames->setTextValue(QString("0 / 0 (0)"), 0.0);
     if (outputType != ROW_OUTPUT_REPLAY_BUFFER) {
-        megabytesSent->setTextValue(QString("0 MiB"));
-        bitrate->setTextValue(QString("0 kb/s"));
+        megabytesSent->setTextValue(QString("0 MiB"), 0.0);
+        bitrate->setTextValue(QString("0 kb/s"), 0.0);
     } else {
-        megabytesSent->setTextValue("");
-        bitrate->setTextValue("");
+        megabytesSent->setTextValue("", NO_STAT_VALUE);
+        bitrate->setTextValue("", NO_STAT_VALUE);
     }
+}
+
+void OutputTableRow::clearStats()
+{
+    droppedFrames->setTextValue("", NO_STAT_VALUE);
+    megabytesSent->setTextValue("", NO_STAT_VALUE);
+    bitrate->setTextValue("", NO_STAT_VALUE);
 }
 
 void OutputTableRow::splitRecording()

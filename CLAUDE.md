@@ -392,6 +392,10 @@ Format is checked in CI via `.github/workflows/check-format.yaml` using reusable
   rows of one filter or Program Output as Streaming 1 … Streaming 8, Recording, and Replay Buffer.
   - The order holds whatever column was sorted before, including the Output column in ascending
     and then descending order.
+- Verify that sorting the Status Dock by the Drop Frames, Sent Size, or Bit Rate column, in either
+  order, orders the rows by value across units.
+  - In ascending order, 9.0 MiB comes before 10.0 MiB, and 950 kb/s before 12 Mb/s.
+  - Rows without a value come first in ascending order and last in descending order.
 - Verify that applying a settings change while a streaming slot is reconnecting does not crash or
   freeze OBS, and that the other outputs keep running until the slot can be stopped, after which all
   the outputs restart at once, for both a filter and a Program Output.
@@ -666,8 +670,19 @@ Release tags follow semver: `X.Y.Z` for stable, `X.Y.Z-beta`/`X.Y.Z-rc` for pre-
   - The keys are compared in this order: the value of the sort column, the Source name, the Filter
     name, the context source UUID (`info.outputUuid`), and the Output.
     - A key that is the sort column itself is skipped.
-    - Column values are compared as text (`ValueRole`, `QString::compare()`), so sorting by the
-      Output column compares its localized text.
+    - Column values are the `ValueRole` of the cell items: two `double` values are compared as
+      numbers, and any other pair as text (`QString::compare()`), so sorting by the Output column
+      compares its localized text.
+    - The Drop Frames / Sent Size / Bit Rate cells always hold a `double`, not rounded for display:
+      the percentage of dropped frames, the bytes sent since the Reset baseline, and the bit rate in
+      kb/s.
+      - A cell without a value holds -1.0 (`NO_STAT_VALUE`), so its row comes first in ascending
+        order and last in descending order.
+      - The cells without a value are those of an inactive output, of the None row, of a row that
+        has not been updated yet, and the Sent Size / Bit Rate of the Replay Buffer row.
+      - Every path that sets the text of these cells sets the value with it, through
+        `LabelCell::setTextValue(text, sortValue)` or `OutputTableRow::clearStats()`; a `double`
+        compared with a string would make the order intransitive.
     - The Output key is an ordinal built from `outputType` and `streamingIndex`: Streaming 1–8,
       Recording, Replay Buffer, then None.
     - The Output key is always ascending, and the other keys follow the sort order.
