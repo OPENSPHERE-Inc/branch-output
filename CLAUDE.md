@@ -396,6 +396,8 @@ Format is checked in CI via `.github/workflows/check-format.yaml` using reusable
   order, orders the rows by value across units.
   - In ascending order, 9.0 MiB comes before 10.0 MiB, and 950 kb/s before 12 Mb/s.
   - Rows without a value come first in ascending order and last in descending order.
+  - Rows that show the same value, such as two streaming slots of one filter at the same Mb/s,
+    keep their order from one update to the next.
 - Verify that applying a settings change while a streaming slot is reconnecting does not crash or
   freeze OBS, and that the other outputs keep running until the slot can be stopped, after which all
   the outputs restart at once, for both a filter and a Program Output.
@@ -673,9 +675,11 @@ Release tags follow semver: `X.Y.Z` for stable, `X.Y.Z-beta`/`X.Y.Z-rc` for pre-
     - Column values are the `ValueRole` of the cell items: two `double` values are compared as
       numbers, and any other pair as text (`QString::compare()`), so sorting by the Output column
       compares its localized text.
-    - The Drop Frames / Sent Size / Bit Rate cells always hold a `double`, not rounded for display:
-      the percentage of dropped frames, the bytes sent since the Reset baseline, and the bit rate in
-      kb/s.
+    - The Drop Frames / Sent Size / Bit Rate cells always hold a `double`, rounded to the
+      displayed precision, so that rows showing the same value tie and keep the order of the other
+      keys: the percentage of dropped frames to 0.1, the bytes sent since the Reset baseline to
+      0.1 MiB / 0.1 GiB, and the bit rate in kb/s to 1 kb/s below 10,000 kb/s and to 1 Mb/s from
+      there.
       - A cell without a value holds -1.0 (`NO_STAT_VALUE`), so its row comes first in ascending
         order and last in descending order.
       - The cells without a value are those of an inactive output, of the None row, of a row that

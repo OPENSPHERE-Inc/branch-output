@@ -46,6 +46,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <QToolTip>
 
 #include <algorithm>
+#include <cmath>
 
 #include "../branch-output.hpp"
 #include "output-status-dock.hpp"
@@ -1828,29 +1829,36 @@ void OutputTableRow::update()
         first_bytes = 0;
     }
 
+    // The sort values are rounded to the displayed precision so that rows showing the same text tie
     const uint64_t sentBytes = totalBytes - first_bytes;
-    long double num = (long double)sentBytes / (1024.0l * 1024.0l);
+    long double unitBytes = 1024.0l * 1024.0l;
+    long double num = (long double)sentBytes / unitBytes;
     const char *unit = "MiB";
     if (num > 1024) {
         num /= 1024;
+        unitBytes *= 1024.0l;
         unit = "GiB";
     }
     if (outputType != ROW_OUTPUT_NONE && outputType != ROW_OUTPUT_REPLAY_BUFFER) {
-        const QString sentSizeStr = QString("%1 %2").arg((double)num, 0, 'f', 1).arg(unit);
-        megabytesSent->setTextValue(sentSizeStr, (double)sentBytes);
+        const long double shownSize = std::round(num * 10.0l) / 10.0l;
+        const QString sentSizeStr = QString("%1 %2").arg((double)shownSize, 0, 'f', 1).arg(unit);
+        megabytesSent->setTextValue(sentSizeStr, (double)(shownSize * unitBytes));
     } else {
         megabytesSent->setTextValue("", NO_STAT_VALUE);
     }
 
     num = kbps;
+    long double unitKbps = 1.0l;
     unit = "kb/s";
     if (num >= 10'000) {
         num /= 1000;
+        unitKbps = 1000.0l;
         unit = "Mb/s";
     }
     if (outputType != ROW_OUTPUT_NONE && outputType != ROW_OUTPUT_REPLAY_BUFFER) {
-        const QString bitrateStr = QString("%1 %2").arg((double)num, 0, 'f', 0).arg(unit);
-        bitrate->setTextValue(bitrateStr, (double)kbps);
+        const long double shownRate = std::round(num);
+        const QString bitrateStr = QString("%1 %2").arg((double)shownRate, 0, 'f', 0).arg(unit);
+        bitrate->setTextValue(bitrateStr, (double)(shownRate * unitKbps));
     } else {
         bitrate->setTextValue("", NO_STAT_VALUE);
     }
@@ -1868,12 +1876,13 @@ void OutputTableRow::update()
     dropped -= first_dropped;
 
     num = total ? (long double)dropped / (long double)total * 100.0l : 0.0l;
+    const long double shownDropRate = std::round(num * 10.0l) / 10.0l;
 
     QString dropFramesStr =
         QString("%1 / %2 (%3%)")
-            .arg(QString::number(dropped), QString::number(total), QString::number((double)num, 'f', 1));
+            .arg(QString::number(dropped), QString::number(total), QString::number((double)shownDropRate, 'f', 1));
     if (outputType != ROW_OUTPUT_NONE) {
-        droppedFrames->setTextValue(dropFramesStr, (double)num);
+        droppedFrames->setTextValue(dropFramesStr, (double)shownDropRate);
     } else {
         droppedFrames->setTextValue("", NO_STAT_VALUE);
     }
