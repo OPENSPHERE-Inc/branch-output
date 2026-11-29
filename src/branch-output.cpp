@@ -567,6 +567,7 @@ bool BranchOutput::ensureInfrastructure(obs_data_t *settings)
 
 // Start every output type that is enabled in settings and toggled on in the status dock.
 // In Individual interlock mode, only the types whose OBS counterpart output is active are started.
+// Restart running outputs with restartOutput(): stopOutput() below stops reconnecting slots directly.
 void BranchOutput::startOutput(obs_data_t *settings, int interlockType)
 {
     // Force release references
@@ -806,10 +807,38 @@ void BranchOutput::stopOutput()
     }
 }
 
+// Stop the running outputs gracefully, then start the enabled ones from the latest applied settings.
+// Stops nothing while a reconnecting slot awaits its reconnect timeout; a later tick retries.
 void BranchOutput::restartOutput(int interlockType)
 {
     if (countActiveStreamings() > 0 || recordingActive || recordingPending || replayBufferActive) {
-        stopOutput();
+        pthread_mutex_lock(&pluginMutex);
+        {
+            OBSMutexAutoUnlock pluginLocked(&pluginMutex);
+
+            pthread_mutex_lock(&outputMutex);
+            {
+                OBSMutexAutoUnlock outputLocked(&outputMutex);
+
+                if (someStreamingsAwaitingReconnectTimeout()) {
+                    return;
+                }
+
+                // Latch "stopping" so that the graceful stop below stops the reconnecting slots in this tick.
+                for (size_t i = 0; i < MAX_SERVICES; i++) {
+                    if (streamings[i].active && streamings[i].output && obs_output_reconnecting(streamings[i].output)) {
+                        streamings[i].stopping = true;
+                    }
+                }
+
+                // FIXME: obs_output_stop() on a reconnecting slot can join its connect thread, blocking the UI
+                // thread under these locks, as in onIntervalTimerTimeout(). Needs a bounded / non-joining stop.
+                stopOutputGracefully();
+            }
+        }
+        if (outputGracefullyStopping) {
+            return;
+        }
     }
 
     auto applied = appliedSettings.get();
@@ -938,8 +967,9 @@ void BranchOutput::onIntervalTimerTimeout()
                 return;
             }
 
-            // One snapshot per tick: every read below, the restart check, the individual start
-            // helpers and startOutput() use the same copy.
+            // One snapshot per tick: every read below, the restart check and the individual start
+            // helpers use the same copy, except that a tick deferring the restart monitors the input
+            // with activeSettings. restartOutput() starts from the latest snapshot instead.
             auto applied = appliedSettings.get();
             obs_data_t *settings = applied;
 
@@ -979,11 +1009,13 @@ void BranchOutput::onIntervalTimerTimeout()
 
             // Decide the restart before any start below: an individual start reuses the running
             // infrastructure, which leaves activeSettings at the snapshot it was built from.
+            OBSData builtSettings;
             bool settingsChanged;
             pthread_mutex_lock(&outputMutex);
             {
                 OBSMutexAutoUnlock outputLocked(&outputMutex);
-                settingsChanged = activeSettings.Get() != applied.Get();
+                builtSettings = activeSettings;
+                settingsChanged = builtSettings.Get() != applied.Get();
             }
 
             // Check interlock condition
@@ -1092,19 +1124,23 @@ void BranchOutput::onIntervalTimerTimeout()
                 return;
             }
 
-            if (settingsChanged) {
+            bool restartDeferred = settingsChanged && someStreamingsAwaitingReconnectTimeout();
+            // The running outputs stay built from activeSettings until the restart, so a blanking, audio
+            // muting, or crop change applied meanwhile takes effect only at the restart. A collapse
+            // meanwhile does not suspend the recording, and an uncollapse does not re-create a suspended
+            // one: the restart would cut a re-created recording short, and only a re-creation undoes a
+            // suspension.
+            if (restartDeferred) {
+                settings = builtSettings;
+            }
+            if (settingsChanged && !restartDeferred) {
                 // Settings has been changed
                 obs_log(LOG_INFO, "%s: Settings change detected, Attempting restart", qUtf8Printable(name));
-                // FIXME: someStreamingsStarting() only gates a slot's initial start ("starting" ->
-                // "activate"). libobs' reconnect_thread() re-enters obs_output_actual_start() without
-                // "starting", so this restart reaches stopStreamingOutput() -> obs_output_stop() on a
-                // reconnecting output. Gate on obs_output_reconnecting() or route the stop through
-                // stopAllStreamingOutputsGracefully().
                 restartOutput(interlockType);
                 return;
             }
 
-            if (interlockType != INTERLOCK_TYPE_INDIVIDUAL) {
+            if (!restartDeferred && interlockType != INTERLOCK_TYPE_INDIVIDUAL) {
                 // Per-output toggle re-enable check. The interlock checks above have returned unless
                 // the interlock condition holds, so no recheck is needed here.
                 bool anyStarted = false;
@@ -1146,12 +1182,15 @@ void BranchOutput::onIntervalTimerTimeout()
 
                     if (!sourceCollapsed && !cropCollapse) {
                         if (!obs_data_get_bool(settings, "keep_output_base_resolution")) {
+                            if (someStreamingsAwaitingReconnectTimeout()) {
+                                return;
+                            }
                             // Restart output when source resolution was changed.
                             obs_log(
                                 LOG_INFO, "%s: Source resolution change detected, Attempting restart",
                                 qUtf8Printable(name)
                             );
-                            startOutput(settings, interlockType);
+                            restartOutput(interlockType);
                             return;
                         }
                     } else {
@@ -1171,7 +1210,7 @@ void BranchOutput::onIntervalTimerTimeout()
                                     recordingPending = true;
                                     return;
                                 }
-                            } else {
+                            } else if (!restartDeferred) {
                                 // There are some streamings -> Suspend recording output
                                 obs_log(
                                     LOG_INFO,
@@ -1197,7 +1236,7 @@ void BranchOutput::onIntervalTimerTimeout()
                         obs_log(LOG_INFO, "%s: Attempting unpause the recording output", qUtf8Printable(name));
                         unpauseRecording();
                         return;
-                    } else {
+                    } else if (!restartDeferred) {
                         // If the output has not yet been created.
                         // Create and start recording when recording output was pending.
                         obs_log(LOG_INFO, "%s: Attempting resume the recording output", qUtf8Printable(name));
@@ -1209,6 +1248,10 @@ void BranchOutput::onIntervalTimerTimeout()
                         return;
                     }
                 }
+            }
+
+            if (restartDeferred) {
+                return;
             }
 
             OBSOutputAutoRelease splitOutputRef;
