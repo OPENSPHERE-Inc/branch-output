@@ -58,6 +58,18 @@ extern "C" {
 extern void obs_log(int log_level, const char *format, ...);
 }
 
+enum OutputTableColumn {
+    COLUMN_FILTER = 0,
+    COLUMN_SOURCE,
+    COLUMN_OUTPUT,
+    COLUMN_STATUS,
+    COLUMN_DROP_FRAMES,
+    COLUMN_SENT_DATA_SIZE,
+    COLUMN_BIT_RATE,
+    COLUMN_RESET,
+    COLUMN_COUNT,
+};
+
 //--- OutputStatusTable class ---//
 
 // FIXME: Qt 6.11 crashes when QAccessibleTable drops its cached cell interfaces on a model change
@@ -159,7 +171,7 @@ BranchOutputStatusDock::BranchOutputStatusDock(QWidget *parent)
     outputTable->setItemDelegate(rowDelegate);
     outputTable->viewport()->installEventFilter(this);
     connect(outputTable->verticalScrollBar(), &QScrollBar::valueChanged, this, [this]() { retargetHoveredRow(); });
-    outputTable->setColumnCount(8);
+    outputTable->setColumnCount(COLUMN_COUNT);
     outputTable->sortItems(sortingColumnIndex, sortingOrder);
 
     auto createHeaderItem = [](const QString &name, const QString &text, const QIcon &icon = QIcon()) {
@@ -168,16 +180,15 @@ BranchOutputStatusDock::BranchOutputStatusDock(QWidget *parent)
         return item;
     };
 
-    int col = 0;
-    outputTable->setHorizontalHeaderItem(col++, createHeaderItem("filterName", QTStr("FilterName")));
-    outputTable->setHorizontalHeaderItem(col++, createHeaderItem("sourceName", QTStr("SourceName")));
-    outputTable->setHorizontalHeaderItem(col++, createHeaderItem("output", QTStr("Output")));
-    outputTable->setHorizontalHeaderItem(col++, createHeaderItem("status", QTStr("Status")));
-    outputTable->setHorizontalHeaderItem(col++, createHeaderItem("dropFrames", QTStr("DropFrames")));
-    outputTable->setHorizontalHeaderItem(col++, createHeaderItem("sentDataSize", QTStr("SentDataSize")));
-    outputTable->setHorizontalHeaderItem(col++, createHeaderItem("bitRate", QTStr("BitRate")));
+    outputTable->setHorizontalHeaderItem(COLUMN_FILTER, createHeaderItem("filterName", QTStr("FilterName")));
+    outputTable->setHorizontalHeaderItem(COLUMN_SOURCE, createHeaderItem("sourceName", QTStr("SourceName")));
+    outputTable->setHorizontalHeaderItem(COLUMN_OUTPUT, createHeaderItem("output", QTStr("Output")));
+    outputTable->setHorizontalHeaderItem(COLUMN_STATUS, createHeaderItem("status", QTStr("Status")));
+    outputTable->setHorizontalHeaderItem(COLUMN_DROP_FRAMES, createHeaderItem("dropFrames", QTStr("DropFrames")));
+    outputTable->setHorizontalHeaderItem(COLUMN_SENT_DATA_SIZE, createHeaderItem("sentDataSize", QTStr("SentDataSize")));
+    outputTable->setHorizontalHeaderItem(COLUMN_BIT_RATE, createHeaderItem("bitRate", QTStr("BitRate")));
 
-    resetColumnIndex = col++;
+    resetColumnIndex = COLUMN_RESET;
     outputTable->setHorizontalHeaderItem(
         resetColumnIndex, createHeaderItem("resetAll", QTStr("ResetAll"), QIcon(":/branch-output/images/reset.svg"))
     );
@@ -840,6 +851,44 @@ void BranchOutputStatusDock::resetStatsAll()
     }
 }
 
+static int compareText(const QString &a, const QString &b)
+{
+    const int result = QString::compare(a, b);
+    return (result > 0) - (result < 0);
+}
+
+int BranchOutputStatusDock::compareRows(const OutputTableRow *a, const OutputTableRow *b) const
+{
+    auto compareColumn = [a, b](int column) {
+        auto itemA = a->cellItem(column);
+        auto itemB = b->cellItem(column);
+        if (!itemA || !itemB) {
+            return 0;
+        }
+        return compareText(itemA->value().toString(), itemB->value().toString());
+    };
+
+    int result = compareColumn(sortingColumnIndex);
+    if (result == 0 && sortingColumnIndex != COLUMN_SOURCE) {
+        result = compareColumn(COLUMN_SOURCE);
+    }
+    if (result == 0 && sortingColumnIndex != COLUMN_FILTER) {
+        result = compareColumn(COLUMN_FILTER);
+    }
+    if (result == 0) {
+        result = compareText(a->info.outputUuid, b->info.outputUuid);
+    }
+    if (result != 0) {
+        return (sortingOrder == Qt::DescendingOrder) ? -result : result;
+    }
+
+    if (sortingColumnIndex == COLUMN_OUTPUT) {
+        return 0;
+    }
+    // Ascending in either sort order, so that the rows of one output keep the same order
+    return a->outputOrder() - b->outputOrder();
+}
+
 void BranchOutputStatusDock::sort()
 {
     if (!outputTable) {
@@ -860,12 +909,20 @@ void BranchOutputStatusDock::sort()
         sortingColumnIndex = 0;
     }
 
-    // sortItems() emits layoutChanged even when no row moves.
-    if (outputTable->isSorted(sortingColumnIndex, sortingOrder)) {
-        header->setSortIndicator(sortingColumnIndex, sortingOrder);
-    } else {
-        outputTable->sortItems(sortingColumnIndex, sortingOrder);
+    auto orderedRows = outputTableRows;
+    std::stable_sort(orderedRows.begin(), orderedRows.end(), [this](const OutputTableRow *a, const OutputTableRow *b) {
+        return compareRows(a, b) < 0;
+    });
+    for (qsizetype i = 0; i < orderedRows.size(); i++) {
+        orderedRows[i]->setSortRank((int)i);
     }
+
+    // The items compare by sort rank, so an ascending sort of any column puts the rows in rank order.
+    // sortItems() emits layoutChanged even when no row moves.
+    if (!outputTable->isSorted(COLUMN_FILTER, Qt::AscendingOrder)) {
+        outputTable->sortItems(COLUMN_FILTER, Qt::AscendingOrder);
+    }
+    header->setSortIndicator(sortingColumnIndex, sortingOrder);
 
     retargetHoveredRow();
 
@@ -1433,22 +1490,21 @@ OutputTableRow::OutputTableRow(
     megabytesSent = new LabelCell(rowId, "", parent);
     bitrate = new LabelCell(rowId, "", parent);
 
-    auto col = 0;
     parent->outputTable->setRowCount(row + 1);
-    parent->outputTable->setItem(row, col, filterCell->item());
-    parent->outputTable->setCellWidget(row, col++, filterCell);
-    parent->outputTable->setItem(row, col, parentCell->item());
-    parent->outputTable->setCellWidget(row, col++, parentCell);
-    parent->outputTable->setItem(row, col, outputName->item());
-    parent->outputTable->setCellWidget(row, col++, outputName);
-    parent->outputTable->setItem(row, col, status->item());
-    parent->outputTable->setCellWidget(row, col++, status);
-    parent->outputTable->setItem(row, col, droppedFrames->item());
-    parent->outputTable->setCellWidget(row, col++, droppedFrames);
-    parent->outputTable->setItem(row, col, megabytesSent->item());
-    parent->outputTable->setCellWidget(row, col++, megabytesSent);
-    parent->outputTable->setItem(row, col, bitrate->item());
-    parent->outputTable->setCellWidget(row, col++, bitrate);
+    parent->outputTable->setItem(row, COLUMN_FILTER, filterCell->item());
+    parent->outputTable->setCellWidget(row, COLUMN_FILTER, filterCell);
+    parent->outputTable->setItem(row, COLUMN_SOURCE, parentCell->item());
+    parent->outputTable->setCellWidget(row, COLUMN_SOURCE, parentCell);
+    parent->outputTable->setItem(row, COLUMN_OUTPUT, outputName->item());
+    parent->outputTable->setCellWidget(row, COLUMN_OUTPUT, outputName);
+    parent->outputTable->setItem(row, COLUMN_STATUS, status->item());
+    parent->outputTable->setCellWidget(row, COLUMN_STATUS, status);
+    parent->outputTable->setItem(row, COLUMN_DROP_FRAMES, droppedFrames->item());
+    parent->outputTable->setCellWidget(row, COLUMN_DROP_FRAMES, droppedFrames);
+    parent->outputTable->setItem(row, COLUMN_SENT_DATA_SIZE, megabytesSent->item());
+    parent->outputTable->setCellWidget(row, COLUMN_SENT_DATA_SIZE, megabytesSent);
+    parent->outputTable->setItem(row, COLUMN_BIT_RATE, bitrate->item());
+    parent->outputTable->setCellWidget(row, COLUMN_BIT_RATE, bitrate);
 
     parent->outputTable->setRowHeight(row, 32);
 
@@ -1464,7 +1520,7 @@ OutputTableRow::OutputTableRow(
     connect(resetButton, &QToolButton::clicked, this, [this]() { reset(); });
 
     buttonsContainerLayout->addWidget(resetButton, 0, Qt::AlignCenter);
-    parent->outputTable->setCellWidget(row, col, buttonsContainer);
+    parent->outputTable->setCellWidget(row, COLUMN_RESET, buttonsContainer);
 
     // Setup status buttons
     connect(status, &StatusCell::splitRecordingButtonClicked, this, [this]() { splitRecording(); });
@@ -1942,6 +1998,53 @@ void OutputTableRow::updateRowId()
     bitrate->item()->setRowId(rowId);
 }
 
+OutputTableCellItem *OutputTableRow::cellItem(int column) const
+{
+    switch (column) {
+    case COLUMN_FILTER:
+        return filterCell->item();
+    case COLUMN_SOURCE:
+        return parentCell->item();
+    case COLUMN_OUTPUT:
+        return outputName->item();
+    case COLUMN_STATUS:
+        return status->item();
+    case COLUMN_DROP_FRAMES:
+        return droppedFrames->item();
+    case COLUMN_SENT_DATA_SIZE:
+        return megabytesSent->item();
+    case COLUMN_BIT_RATE:
+        return bitrate->item();
+    default:
+        return nullptr;
+    }
+}
+
+int OutputTableRow::outputOrder() const
+{
+    switch (outputType) {
+    case ROW_OUTPUT_STREAMING:
+        return (int)streamingIndex;
+    case ROW_OUTPUT_RECORDING:
+        return MAX_SERVICES;
+    case ROW_OUTPUT_REPLAY_BUFFER:
+        return MAX_SERVICES + 1;
+    default:
+        return MAX_SERVICES + 2;
+    }
+}
+
+void OutputTableRow::setSortRank(int rank)
+{
+    filterCell->item()->setSortRank(rank);
+    parentCell->item()->setSortRank(rank);
+    outputName->item()->setSortRank(rank);
+    status->item()->setSortRank(rank);
+    droppedFrames->item()->setSortRank(rank);
+    megabytesSent->item()->setSortRank(rank);
+    bitrate->item()->setSortRank(rank);
+}
+
 //--- OutputTableCellItem class ---//
 
 OutputTableCellItem::OutputTableCellItem(const QString &rowId, const QVariant &value) : QTableWidgetItem()
@@ -1952,9 +2055,7 @@ OutputTableCellItem::OutputTableCellItem(const QString &rowId, const QVariant &v
 
 bool OutputTableCellItem::operator<(const QTableWidgetItem &other) const
 {
-    auto value1 = data(ItemRole::ValueRole);
-    auto value2 = other.data(ItemRole::ValueRole);
-    return QVariant::compare(value1, value2) == QPartialOrdering::Less;
+    return data(ItemRole::SortRankRole).toInt() < other.data(ItemRole::SortRankRole).toInt();
 }
 
 static void takeCellItemFromTable(OutputTableCellItem *item, std::unique_ptr<OutputTableCellItem> &ownedItem)
