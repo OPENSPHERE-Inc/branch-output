@@ -92,6 +92,12 @@ public:
     ~LabelCell();
 
     inline void setTextValue(const QString &textValue);
+    // For the statistics cells, which always hold a double sort value: -1.0 when the text is empty
+    inline void setTextValue(const QString &textValue, double sortValue)
+    {
+        setText(textValue);
+        setValue(sortValue);
+    }
     inline void setValue(const QVariant &value) { _item->setData(Qt::UserRole, value); }
     inline OutputTableCellItem *item() const { return _item; }
     void takeItemFromTable();
@@ -421,6 +427,7 @@ class OutputTableRow : public QObject {
     void update();
     void updateOutputToggle();
     void reset();
+    void clearStats();
     void splitRecording();
     void pauseRecording();
     void unpauseRecording();
