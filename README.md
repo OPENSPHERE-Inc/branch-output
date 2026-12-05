@@ -89,8 +89,33 @@ On Windows, download the package that matches your OBS Studio version:
     the portable OBS folder.
 - Portable OBS 33 or later, or several OBS installations: use the zip.
   - Portable OBS does not load plugins from `C:\ProgramData\obs-studio\plugins\`.
-  - The two installers share one installation per machine, so installing into another folder
-    uninstalls the previous installation, whichever installer made it.
+  - The two installers share one installation per machine, so Installed apps in Windows Settings
+    lists only the last installation.
+
+## Updating or switching packages on Windows
+
+Version 1.1.1 and earlier and the package for OBS 30.1–32.x install the plugin into the OBS
+install folder, and the package for OBS 33 or later into `C:\ProgramData\obs-studio\plugins\`.
+The installer does not uninstall a previous installation in another folder.
+
+1. Before installing, uninstall `osi-branch-output` from Installed apps in Windows Settings.
+   - When the installer finds a previous installation in another folder, it offers to open
+     Installed apps.
+2. If you installed without uninstalling it, or switched between the zips, close OBS and delete
+   the files of the other package by hand.
+   - After installing, the installer lists the files that remain.
+   - In the OBS install folder, such as `C:\Program Files\obs-studio\`, or in the portable OBS
+     folder:
+     - `obs-plugins\64bit\osi-branch-output.dll`
+     - `obs-plugins\64bit\osi-branch-output.pdb`
+     - `data\obs-plugins\osi-branch-output\`
+     - The uninstaller files that the installer lists, such as `unins000.exe`, `unins000.dat`,
+       and `unins000.msg`.
+       - Delete only the files that the installer lists, because the installers of other
+         plugins use the same names.
+       - Do not run that uninstaller: it would remove the new installation from Installed apps.
+   - Of the package for OBS 33 or later: `C:\ProgramData\obs-studio\plugins\osi-branch-output\`,
+     or `plugins\osi-branch-output\` in the portable OBS folder.
 
 # User manual
 
