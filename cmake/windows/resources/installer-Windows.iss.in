@@ -64,6 +64,9 @@ const
 var
   CleanedUp: Boolean;
   PreviousInstallationNotified: Boolean;
+#ifdef Legacy
+  ExitingSetup: Boolean;
+#endif
   // Recorded by the cleanup, before Setup replaces the previous installation's uninstall entry.
   RecordedPreviousDir: String;
   RecordedPreviousUninstaller: String;
@@ -302,14 +305,17 @@ begin
     Log(Format('Failed to open "%s": %s', [InstalledAppsUri, GetExceptionMessage]));
   end;
   if not Opened then
-    MsgBox('Setup could not open Installed apps. Open it in Windows Settings.', mbError, MB_OK);
+    MsgBox('Setup could not open Installed apps. Open it in Windows Settings, uninstall ' +
+      '{#MyAppName}, and then run Setup again.', mbError, MB_OK);
 end;
 
-// Shown once, when the destination is known. Setup goes on whichever the answer is.
-procedure NotifyPreviousInstallationElsewhere(const DestDir: String);
+// Shown once, when the destination is known. True when the user chose to exit Setup and uninstall
+// the previous installation first.
+function AskToUninstallPreviousInstallationFirst(const DestDir: String): Boolean;
 var
   PreviousDir, Text, PortableNote: String;
 begin
+  Result := False;
   if WizardSilent or PreviousInstallationNotified or not TryGetPreviousAppDir(PreviousDir) or
     IsSameDir(PreviousDir, DestDir) then
     Exit;
@@ -323,12 +329,15 @@ begin
   PortableNote := GetPortableNote(PreviousDir, ' ');
   if PortableNote <> '' then
     Text := Text + ParagraphBreak + PortableNote;
-  Text := Text + ParagraphBreak + 'Open Installed apps now? ' +
-    'After uninstalling {#MyAppName} there, return to Setup and continue. ' +
-    'Click No to continue without opening it.';
+  Text := Text + ParagraphBreak + 'Open Installed apps and exit Setup now? ' +
+    'After uninstalling {#MyAppName} there, run Setup again. ' +
+    'Click No to continue without uninstalling it.';
   Log(Format('The previous installation is in "%s".', [PreviousDir]));
-  if MsgBox(Text, mbConfirmation, MB_YESNO) = IDYES then
+  Result := MsgBox(Text, mbConfirmation, MB_YESNO) = IDYES;
+  if Result then begin
+    Log('Exiting Setup for the uninstallation of the previous installation.');
     OpenInstalledApps;
+  end;
 end;
 
 // Makes Setup ask to close OBS Studio while it holds a DLL that the cleanup deletes.
@@ -469,9 +478,24 @@ end;
 #ifdef Legacy
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
-  if CurPageID = wpSelectDir then
-    NotifyPreviousInstallationElsewhere(WizardDirValue);
   Result := True;
+  if (CurPageID = wpSelectDir) and
+    AskToUninstallPreviousInstallationFirst(WizardDirValue) then begin
+    ExitingSetup := True;
+    WizardForm.Close;
+    Result := False;
+  end;
+end;
+
+procedure CancelButtonClick(CurPageID: Integer; var Cancel, Confirm: Boolean);
+begin
+  if ExitingSetup then
+    Confirm := False;
+end;
+#else
+function InitializeSetup(): Boolean;
+begin
+  Result := not AskToUninstallPreviousInstallationFirst(ExpandConstant('{#ProgramDataPluginDir}'));
 end;
 #endif
 
@@ -493,7 +517,4 @@ begin
     'then delete them in File Explorer, which may ask for administrator permission.',
     ''
   );
-#ifndef Legacy
-  NotifyPreviousInstallationElsewhere(ExpandConstant('{#ProgramDataPluginDir}'));
-#endif
 end;

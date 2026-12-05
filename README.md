@@ -100,7 +100,7 @@ The installer does not uninstall a previous installation in another folder.
 
 1. Before installing, uninstall `osi-branch-output` from Installed apps in Windows Settings.
    - When the installer finds a previous installation in another folder, it offers to open
-     Installed apps.
+     Installed apps and exit. Run the installer again after uninstalling.
 2. If you installed without uninstalling it, or switched between the zips, close OBS and delete
    the files of the other package by hand.
    - After installing, the installer lists the files that remain.

@@ -209,13 +209,19 @@ Each Windows build gives two packages, from the CMake install components of
   - The previous installation's folder is `Inno Setup: App Path` of the
     `Software\Microsoft\Windows\CurrentVersion\Uninstall\<AppId>_is1` key under `HKLM32`.
   - Once the destination is known, a message box asks the user to uninstall the previous
-    installation from Installed apps in Windows Settings first, and opens Installed apps
-    (`ms-settings:appsfeatures`, through `ShellExecAsOriginalUser()`) when the user answers Yes
-    (`NotifyPreviousInstallationElsewhere()`).
-    - The installer of the package for OBS 33 or later shows it at start (`InitializeWizard()`),
+    installation from Installed apps in Windows Settings first
+    (`AskToUninstallPreviousInstallationFirst()`).
+    - The installer of the package for OBS 33 or later shows it at start (`InitializeSetup()`),
       and the installer of the package for OBS 30.1–32.x on leaving the folder page
       (`NextButtonClick()`).
-    - Either answer lets the installation go on.
+    - Yes opens Installed apps (`ms-settings:appsfeatures`, through
+      `ShellExecAsOriginalUser()`) and exits Setup, so that the user runs Setup again after the
+      uninstallation.
+      - The installer of the package for OBS 33 or later exits by returning False from
+        `InitializeSetup()` (exit code 1).
+      - The installer of the package for OBS 30.1–32.x closes the wizard without the exit
+        confirmation (`CancelButtonClick()`, exit code 2).
+    - No lets the installation go on.
     - It appears once per Setup run, and not in a silent installation.
   - The Ready page shows that folder, says that Setup does not run its uninstaller, and asks the
     user to uninstall it from Installed apps before clicking Install (`UpdateReadyMemo()`).
@@ -646,9 +652,10 @@ Format is checked in CI via `.github/workflows/check-format.yaml` using reusable
   - Switching between the packages with the installers, in both directions, shows the message box
     on the previous installation in another folder: the installer of the package for OBS 33 or
     later at start, and the installer of the package for OBS 30.1–32.x after the folder page.
-    - Yes opens Installed apps in Windows Settings.
-      - Uninstalling the previous installation there and then continuing Setup leaves none of the
-        previous files, shows no Remaining Files page, and Installed apps lists one entry.
+    - Yes opens Installed apps in Windows Settings and exits Setup without the exit confirmation.
+      - Uninstalling the previous installation there and then running Setup again shows no
+        message box, leaves none of the previous files, shows no Remaining Files page, and
+        Installed apps lists one entry.
     - No lets the installation go on and finish, and Installed apps lists one entry.
       - From the package for OBS 33 or later, nothing of it remains, and no Remaining Files page
         appears.
