@@ -72,6 +72,18 @@
 
 Please download latest install package from [Release](https://github.com/OPENSPHERE-Inc/branch-output/releases)
 
+Windows では、お使いの OBS Studio のバージョンに合ったパッケージをダウンロードしてください。
+
+- OBS 33 以降: ファイル名に `-obs30-32` を含まないパッケージ
+  - インストーラー: `C:\ProgramData\obs-studio\plugins\osi-branch-output\` にインストールします。
+  - zip: `C:\ProgramData\obs-studio\plugins\`、またはポータブル版 OBS のフォルダーの `plugins\` に
+    展開します。
+- OBS 30.1〜32.x: ファイル名に `-obs30-32` を含むパッケージ
+  - インストーラー: セットアップ中に選んだフォルダーにインストールします。
+    既定は以前のインストールのフォルダー、それがなければ OBS のインストールフォルダーです。
+  - zip: OBS のインストールフォルダー（例: `C:\Program Files\obs-studio\`）、または
+    ポータブル版 OBS のフォルダーに展開します。
+
 # User manual
 
 [こちらのブログ記事](https://blog.opensphere.co.jp/posts/branchoutput001) に日本語でより詳しい使い方を掲載していますので参照ください。

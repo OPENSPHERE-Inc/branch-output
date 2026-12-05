@@ -76,6 +76,18 @@ More reliable and proper audio handling.
 
 Please download latest install package from [Release](https://github.com/OPENSPHERE-Inc/branch-output/releases)
 
+On Windows, download the package that matches your OBS Studio version:
+
+- OBS 33 or later: the package whose file name does not contain `-obs30-32`.
+  - Installer: installs the plugin into `C:\ProgramData\obs-studio\plugins\osi-branch-output\`.
+  - zip: extract it into `C:\ProgramData\obs-studio\plugins\`, or into the `plugins\` folder of
+    portable OBS.
+- OBS 30.1–32.x: the package whose file name contains `-obs30-32`.
+  - Installer: installs the plugin into the folder you choose during setup, which defaults to the
+    folder of the previous installation, or else to the OBS install folder.
+  - zip: extract it into the OBS install folder, such as `C:\Program Files\obs-studio\`, or into
+    the portable OBS folder.
+
 # User manual
 
 1. Add "Branch Output" as effect filters to any "Source" or "Scene" (NOTE: "Scene" has no audio defaultly)
