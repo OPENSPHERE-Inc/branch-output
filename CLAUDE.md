@@ -203,62 +203,62 @@ Each Windows build gives two packages, from the CMake install components of
   `/DLegacy` selects the package for OBS 30.1–32.x.
 - Both installers share `AppId` and set `UsePreviousAppDir=no`, so they manage one installation
   per machine.
-  - Installing into another folder than the previous installation uninstalls the previous one.
   - To put the plugin into several OBS installations, such as portable ones, use the zips.
-- Right before copying the first file, an installer cleans up in this order.
-  Failures are logged, and the installation goes on.
-  1. When the previous installation is in another folder, it runs that installation's uninstaller
-     with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART` and waits up to 10 seconds for the
-     uninstaller file to go.
-     - The folder and the uninstaller come from `Inno Setup: App Path` and `UninstallString` of
-       the `Software\Microsoft\Windows\CurrentVersion\Uninstall\<AppId>_is1` key under `HKLM32`.
-     - It runs the uninstaller as the user who started Setup (`ExecAsOriginalUser()`), so that a
-       file in the previous folder, which a user may have replaced, does not inherit the elevation
-       of Setup.
-       - The uninstaller of an installation made with administrator rights then asks for
-         elevation through UAC itself, even in a silent installation.
-       - When the user declines the UAC prompt, the uninstaller removes nothing, but the
-         installation goes on: the new installation replaces the uninstall entry, and step 2 still
-         runs, so what remains depends on the previous folder.
-         - The plugin folder, when switching to the package for OBS 30.1–32.x: step 2 deletes the
-           whole folder, the uninstaller included, so nothing remains.
-         - The OBS folder that `HKLM32\SOFTWARE\OBS Studio` gives, with the installer of the
-           package for OBS 33 or later: step 2 deletes the plugin files, and only the uninstaller
-           files, such as `unins000.exe`, remain.
-         - Any other case, such as a folder of portable OBS: all the previous files remain.
-       - A Setup started elevated, such as with "Run as administrator", runs the uninstaller
-         elevated without the UAC prompt.
-     - While the uninstaller runs and Setup waits for its file to go, the installing page says
-       that the previous installation is being uninstalled and that the uninstaller may ask for
-       administrator permission.
-     - This also uninstalls an installation of an earlier version, which installed into the OBS
-       folder.
-  2. It deletes the known files of the other package, such as those a zip left.
-     - The installer of the package for OBS 33 or later deletes
-       `obs-plugins\64bit\osi-branch-output.*` and `data\obs-plugins\osi-branch-output\` in the
-       OBS folder that `HKLM32\SOFTWARE\OBS Studio` gives, and deletes nothing when that value is
-       missing.
-     - The installer of the package for OBS 30.1–32.x deletes
-       `C:\ProgramData\obs-studio\plugins\osi-branch-output\`.
-- The cleanup is `CleanUpBeforeCopyingFiles()`, the `BeforeInstall` of the `[Files]` entry.
-  - Setup closes the applications chosen on the Preparing to Install page after
-    `CurStepChanged(ssInstall)`, and runs the cleanup after that.
-  - `BeforeInstall` runs for each file, and `CleanedUp` makes the cleanup run once.
-- When the previous installation is in another folder, the Ready page shows that folder as the
-  previous installation to be removed, with a note that its uninstaller may ask for administrator
-  permission (`UpdateReadyMemo()`).
-  - The installer of the package for OBS 33 or later adds that portable OBS does not load plugins
-    from the destination, and suggests cancelling Setup and using the zip to keep the plugin in
-    portable OBS, when the previous folder may belong to portable OBS (`MayBePortableObsDir()`).
+- Neither installer runs the uninstaller of a previous installation in another folder than the
+  destination, such as an installation of an earlier version, which installed into the OBS folder.
+  - The previous installation's folder is `Inno Setup: App Path` of the
+    `Software\Microsoft\Windows\CurrentVersion\Uninstall\<AppId>_is1` key under `HKLM32`.
+  - Once the destination is known, a message box asks the user to uninstall the previous
+    installation from Installed apps in Windows Settings first, and opens Installed apps
+    (`ms-settings:appsfeatures`, through `ShellExecAsOriginalUser()`) when the user answers Yes
+    (`NotifyPreviousInstallationElsewhere()`).
+    - The installer of the package for OBS 33 or later shows it at start (`InitializeWizard()`),
+      and the installer of the package for OBS 30.1–32.x on leaving the folder page
+      (`NextButtonClick()`).
+    - Either answer lets the installation go on.
+    - It appears once per Setup run, and not in a silent installation.
+  - The Ready page shows that folder, says that Setup does not run its uninstaller, and asks the
+    user to uninstall it from Installed apps before clicking Install (`UpdateReadyMemo()`).
+  - When the previous folder may belong to portable OBS (`MayBePortableObsDir()`), the message box
+    and the Ready page of the installer of the package for OBS 33 or later add that portable OBS
+    does not load plugins from the destination, and suggest cancelling Setup and using the zip to
+    keep the plugin in portable OBS.
     - That is when the folder differs from the OBS folder that `HKLM32\SOFTWARE\OBS Studio`
       gives, that value is missing, or the folder holds a marker of portable mode
       (`portable_mode`, `obs_portable_mode`, `portable_mode.txt`, or `obs_portable_mode.txt`).
-- An installer registers the DLLs that the cleanup deletes with
-  `RegisterExtraCloseApplicationsResources()`, so Setup asks to close OBS while OBS holds one of
-  them.
-  - Of the following, it registers those that exist: the other package's DLL and, when the
-    previous installation is in another folder, `obs-plugins\64bit\osi-branch-output.dll` and
-    `osi-branch-output.dll` in that folder.
+  - When the installation goes on without the uninstallation, the new installation replaces the
+    uninstall entry, and the previous installation's files that the cleanup does not delete
+    remain with its uninstaller.
+    - Running that uninstaller later deletes the whole `<AppId>_is1` key, which then belongs to
+      the new installation: an Inno Setup uninstaller deletes the key it registered without
+      checking its values.
+- Right before copying the first file, an installer records the previous installation in another
+  folder and its uninstaller (`UninstallString`), and deletes the known files of the other
+  package, such as those a zip left.
+  - The installer of the package for OBS 33 or later deletes
+    `obs-plugins\64bit\osi-branch-output.*` and `data\obs-plugins\osi-branch-output\` in the OBS
+    folder that `HKLM32\SOFTWARE\OBS Studio` gives, and deletes nothing when that value is missing.
+  - The installer of the package for OBS 30.1–32.x deletes
+    `C:\ProgramData\obs-studio\plugins\osi-branch-output\`.
+  - Failures are logged, and the installation goes on.
+- The cleanup is `CleanUpBeforeCopyingFiles()`, the `BeforeInstall` of the `[Files]` entry.
+  - Setup closes the applications chosen on the Preparing to Install page after
+    `CurStepChanged(ssInstall)`, and runs the cleanup after that.
+  - Setup writes the uninstall entry after copying the files, so the cleanup reads the previous
+    installation's entry.
+  - `BeforeInstall` runs for each file, and `CleanedUp` makes the cleanup run once.
+- After the installation (`CurStepChanged(ssPostInstall)`), an installer logs the files that
+  remain, and shows them with the steps to delete them by hand on the Remaining Files page after
+  the installing page (`ShowRemainingFiles()`).
+  - Of the following, it lists those that exist: the known files of the other package that the
+    cleanup deletes, `obs-plugins\64bit\osi-branch-output.dll` / `.pdb` and
+    `data\obs-plugins\osi-branch-output\` in the recorded previous folder, and the recorded
+    uninstaller with its `.dat` and `.msg`.
+  - The page says not to run the listed uninstaller, and to keep the files in the previous folder
+    when it may belong to portable OBS that still uses the plugin.
+  - Without remaining files, the page is skipped (`ShouldSkipPage()`).
+- An installer registers the other package's DLL, when it exists, with
+  `RegisterExtraCloseApplicationsResources()`, so Setup asks to close OBS while OBS holds it.
 - Version warning: an installer reads the file version of `bin\64bit\obs64.exe`.
   - The installer of the package for OBS 33 or later reads it in the OBS folder that
     `HKLM32\SOFTWARE\OBS Studio` gives, and the installer of the package for OBS 30.1–32.x in the
@@ -643,25 +643,28 @@ Format is checked in CI via `.github/workflows/check-format.yaml` using reusable
     the Legacy label in Tools → Plugin Manager.
   - The installer of the package for OBS 30.1–32.x (`-obs30-32`) puts the plugin in the OBS
     folder, and OBS 30.1–32.x loads it.
-  - Switching between the packages with the installers, in both directions, removes the other
-    package's files and its uninstaller, and Installed apps in Windows Settings lists one entry.
-    - When the installer is started without elevation, the previous installation's uninstaller
-      asks for elevation through UAC during the installation, and while the prompt waits, the
-      installing page says that the previous installation is being uninstalled.
-      - Accepting the prompt removes the previous files and uninstaller.
-      - Declining it lets the installation go on and finish, Installed apps lists one entry, and
-        the files that remain are those that the cleanup in Windows Packages describes for the
-        previous folder.
-    - When the installer is started with "Run as administrator", the previous installation's
-      uninstaller runs without a UAC prompt and removes the previous files and uninstaller.
+  - Switching between the packages with the installers, in both directions, shows the message box
+    on the previous installation in another folder: the installer of the package for OBS 33 or
+    later at start, and the installer of the package for OBS 30.1–32.x after the folder page.
+    - Yes opens Installed apps in Windows Settings.
+      - Uninstalling the previous installation there and then continuing Setup leaves none of the
+        previous files, shows no Remaining Files page, and Installed apps lists one entry.
+    - No lets the installation go on and finish, and Installed apps lists one entry.
+      - From the package for OBS 33 or later, nothing of it remains, and no Remaining Files page
+        appears.
+      - To the package for OBS 33 or later, the earlier plugin files go from the OBS folder, and
+        the Remaining Files page lists the uninstaller files of the previous installation, such
+        as `unins000.exe`, `unins000.dat`, and `unins000.msg`.
+    - No UAC prompt of the previous installation's uninstaller appears during the installation.
     - While OBS runs with the other package's DLL loaded, the installer asks to close OBS, and
       when it is told to close OBS automatically, none of the other package's files remain.
   - Installing the package for OBS 33 or later over an installation of an earlier version, which
-    installed into the OBS folder, removes the earlier version's files from the OBS folder.
+    installed into the OBS folder, behaves as the switch to the package for OBS 33 or later above.
   - Updating an installation of an earlier version in portable OBS with the installer of the
-    package for OBS 33 or later shows, on the Ready page, that folder as the previous installation
-    to be removed and the note on portable OBS.
-    - While that portable OBS runs with the plugin loaded, the installer asks to close OBS.
+    package for OBS 33 or later shows the note on portable OBS in the message box and on the Ready
+    page.
+    - After answering No and installing, the files in that folder remain, and the Remaining Files
+      page lists them with the note to keep them while that portable OBS uses the plugin.
   - Updating an installation in another folder than the OBS folder, such as portable OBS, with the
     installer of the package for OBS 30.1–32.x shows that folder by default on the folder page.
   - The installers remove the known files of the other package that its zip left (see the
