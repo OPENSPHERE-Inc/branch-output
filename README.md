@@ -90,17 +90,25 @@ On Windows, download the package that matches your OBS Studio version:
 - Portable OBS 33 or later, or several OBS installations: use the zip.
   - Portable OBS does not load plugins from `C:\ProgramData\obs-studio\plugins\`.
   - The two installers share one installation per machine, so Installed apps in Windows Settings
-    lists only the last installation.
+    (Apps & features on Windows 10) lists only the last installation.
 
 ## Updating or switching packages on Windows
 
-Version 1.1.1 and earlier and the package for OBS 30.1–32.x install the plugin into the OBS
-install folder, and the package for OBS 33 or later into `C:\ProgramData\obs-studio\plugins\`.
+The package for OBS 30.1–32.x, like Branch Output 1.1.1 and earlier, installs the plugin into the
+OBS install folder, and the package for OBS 33 or later into `C:\ProgramData\obs-studio\plugins\`.
 The installer does not uninstall a previous installation in another folder.
 
-1. Before installing, uninstall `osi-branch-output` from Installed apps in Windows Settings.
+If you use the bundled scripts, check [Using the Sample Scripts](./API.md#using-the-sample-scripts)
+in the API reference first, because their path may change.
+
+1. When updating from version 1.1.1 or earlier with the package for OBS 33 or later, or when
+   switching between the packages, close OBS, and then uninstall `osi-branch-output` from
+   Installed apps in Windows Settings (Apps & features on Windows 10) before installing.
+   - Updating in the same folder needs no uninstallation, and the installer of the package for
+     OBS 30.1–32.x then chooses that folder by default.
    - When the installer finds a previous installation in another folder, it offers to open
-     Installed apps and exit. Run the installer again after uninstalling.
+     Installed apps and exit. Run the installer again after uninstalling, or, to keep the plugin
+     in portable OBS, use the zip instead.
 2. If you installed without uninstalling it, or switched between the zips, close OBS and delete
    the files of the other package by hand.
    - After installing, the installer lists the files that remain.
