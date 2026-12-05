@@ -313,8 +313,9 @@ begin
     Log(Format('Failed to open "%s": %s', [InstalledAppsUri, GetExceptionMessage]));
   end;
   if not Opened then
-    MsgBox('Setup could not open ' + InstalledAppsName + '. Close OBS Studio, open it from Apps ' +
-      'in Windows Settings, uninstall {#MyAppName}, and then run Setup again.', mbError, MB_OK);
+    MsgBox('Setup could not open ' + InstalledAppsName + '. Close OBS Studio, open ' +
+      'Installed apps from Apps in Windows Settings, uninstall {#MyAppName}, and then run ' +
+      'Setup again.', mbError, MB_OK);
 end;
 
 // Shown once, when the destination is known. True when the user chose to exit Setup.
@@ -335,8 +336,8 @@ begin
   end;
   Text := 'A previous installation of {#MyAppName} is in another folder:' + #13#10 + PreviousDir +
     ParagraphBreak +
-    'Close OBS Studio, and then uninstall it from ' + InstalledAppsName + ' before installing. ' +
-    'Setup does not run its uninstaller.' + ParagraphBreak +
+    'Close OBS Studio, and then uninstall {#MyAppName} from ' + InstalledAppsName +
+    ' before installing. Setup does not run its uninstaller.' + ParagraphBreak +
     'If you install without uninstalling it, Installed apps lists only the new installation, ' +
     'and Setup lists the files of the previous installation that remain when it finishes.';
   PortableNote := GetPortableNote(PreviousDir, ' ');
@@ -393,7 +394,7 @@ begin
   if TryGetPreviousAppDirElsewhere(PreviousDir) and PreviousUninstallerExists then begin
     Section := 'Previous installation of {#MyAppName} in another folder:' + NewLine + Space +
       PreviousDir + NewLine + Space + 'Setup does not run its uninstaller.' + NewLine + Space +
-      'Close OBS Studio, and then uninstall it from ' + InstalledAppsName +
+      'Close OBS Studio, and then uninstall {#MyAppName} from ' + InstalledAppsName +
       ' before clicking Install.';
     PortableNote := GetPortableNote(PreviousDir, NewLine + Space);
     if PortableNote <> '' then
