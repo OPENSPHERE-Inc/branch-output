@@ -2,6 +2,10 @@
 #define MyAppVersion "@CMAKE_PROJECT_VERSION@"
 #define MyAppPublisher "@PLUGIN_AUTHOR@"
 #define MyAppURL "@PLUGIN_WEBSITE@"
+#define ProgramDataPluginDir "{commonappdata}\obs-studio\plugins\" + MyAppName
+
+; Define Legacy (ISCC /DLegacy) to build the installer of the package for OBS Studio 30.1 to 32.x,
+; which installs into the OBS Studio folder. Otherwise the installer is for OBS Studio 33 or later.
 
 [Setup]
 ; NOTE: The value of AppId uniquely identifies this application.
@@ -14,9 +18,20 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
+#ifdef Legacy
 DefaultDirName={code:GetDirName}
+DisableDirPage=no
+AppendDefaultDirName=no
+OutputBaseFilename={#MyAppName}-{#MyAppVersion}-windows-x64-obs30-32-Installer
+#else
+DefaultDirName={#ProgramDataPluginDir}
+DisableDirPage=yes
+OutputBaseFilename={#MyAppName}-{#MyAppVersion}-windows-x64-Installer
+#endif
+; Both packages share AppId, so the previous installation may be in the other package's folder.
+UsePreviousAppDir=no
+AlwaysShowDirOnReadyPage=yes
 DefaultGroupName={#MyAppName}
-OutputBaseFilename={#MyAppName}-{#MyAppVersion}-Windows-Installer
 Compression=lzma
 SolidCompression=yes
 DirExistsWarning=no
@@ -26,7 +41,11 @@ SignTool=default
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Files]
-Source: "..\release\Package\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+#ifdef Legacy
+Source: "..\release\Package-obs30-32\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+#else
+Source: "..\release\Package\{#MyAppName}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+#endif
 Source: "..\LICENSE"; Flags: dontcopy
 ; NOTE: Don't use "Flags: ignoreversion" on any shared system files
 
@@ -35,6 +54,12 @@ Name: "{group}\{cm:ProgramOnTheWeb,{#MyAppName}}"; Filename: "{#MyAppURL}"
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
 
 [Code]
+const
+  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{@UUID_APP@}_is1';
+  FirstPluginsFolderObsMajor = 33;
+  UninstallerWaitSeconds = 10;
+  ParagraphBreak = #13#10#13#10;
+
 procedure InitializeWizard();
 var
   GPLText: AnsiString;
@@ -49,6 +74,27 @@ begin
   );
 end;
 
+// Folder of the installed OBS Studio
+function TryGetObsDir(var Dir: String): Boolean;
+begin
+  Result := RegQueryStringValue(HKLM32, 'SOFTWARE\OBS Studio', '', Dir) and (Dir <> '');
+end;
+
+// When IsDir is False, Path may end with a wildcard file name.
+procedure DeleteKnownFiles(const Path: String; const IsDir: Boolean);
+var
+  FindRec: TFindRec;
+begin
+  if not FindFirst(Path, FindRec) then
+    Exit;
+  FindClose(FindRec);
+  if DelTree(Path, IsDir, True, IsDir) then
+    Log(Format('Deleted "%s".', [Path]))
+  else
+    Log(Format('Failed to delete "%s".', [Path]));
+end;
+
+#ifdef Legacy
 // credit where it's due :
 // following function come from https://github.com/Xaymar/obs-studio_amf-encoder-plugin/blob/master/%23Resources/Installer.in.iss#L45
 function GetDirName(Value: string): string;
@@ -58,8 +104,175 @@ begin
   // initialize default path, which will be returned when the following registry
   // key queries fail due to missing keys or for some different reason
   Result := '{autopf}\obs-studio';
-  // query the first registry value; if this succeeds, return the obtained value
-  if RegQueryStringValue(HKLM32, 'SOFTWARE\OBS Studio', '', InstallPath) then
+  if TryGetObsDir(InstallPath) then
     Result := InstallPath
 end;
 
+function TryGetVersionCheckDir(var Dir: String): Boolean;
+begin
+  Dir := ExpandConstant('{app}');
+  Result := True;
+end;
+
+function IsTargetObsMajor(const Major: Cardinal): Boolean;
+begin
+  Result := Major < FirstPluginsFolderObsMajor;
+end;
+
+function GetVersionWarning(const Dir, Version: String): String;
+begin
+  Result := Format('OBS Studio %s was found in "%s", ', [Version, Dir]) +
+    'but this installer is for OBS Studio 30.1 to 32.x.' + ParagraphBreak +
+    'For OBS Studio 33 or later, use the package whose file name does not contain "-obs30-32".' +
+    ParagraphBreak +
+    'You can still install it, go back to choose another folder, or cancel the installation.';
+end;
+
+function TryGetOtherPackageDll(var Path: String): Boolean;
+begin
+  Path := ExpandConstant('{#ProgramDataPluginDir}\{#MyAppName}.dll');
+  Result := True;
+end;
+
+procedure DeleteOtherPackageFiles;
+begin
+  DeleteKnownFiles(ExpandConstant('{#ProgramDataPluginDir}'), True);
+end;
+#else
+function TryGetVersionCheckDir(var Dir: String): Boolean;
+begin
+  Result := TryGetObsDir(Dir);
+end;
+
+function IsTargetObsMajor(const Major: Cardinal): Boolean;
+begin
+  Result := Major >= FirstPluginsFolderObsMajor;
+end;
+
+function GetVersionWarning(const Dir, Version: String): String;
+begin
+  Result := Format('OBS Studio %s was found in "%s", ', [Version, Dir]) +
+    'but this installer is for OBS Studio 33 or later.' + ParagraphBreak +
+    'For OBS Studio 30.1 to 32.x, use the package whose file name contains "-obs30-32".' +
+    ParagraphBreak +
+    'You can still install it, or cancel the installation.';
+end;
+
+function TryGetOtherPackageDll(var Path: String): Boolean;
+var
+  ObsDir: String;
+begin
+  Result := TryGetObsDir(ObsDir);
+  if Result then
+    Path := AddBackslash(ObsDir) + 'obs-plugins\64bit\{#MyAppName}.dll';
+end;
+
+procedure DeleteOtherPackageFiles;
+var
+  ObsDir: String;
+begin
+  if not TryGetObsDir(ObsDir) then
+    Exit;
+  DeleteKnownFiles(AddBackslash(ObsDir) + 'obs-plugins\64bit\{#MyAppName}.*', False);
+  DeleteKnownFiles(AddBackslash(ObsDir) + 'data\obs-plugins\{#MyAppName}', True);
+end;
+#endif
+
+// Version is empty when the version of obs64.exe cannot be read.
+function IsObsVersionMismatched(var Dir, Version: String): Boolean;
+var
+  VersionMS, VersionLS, Major: Cardinal;
+begin
+  Result := False;
+  Version := '';
+  if not TryGetVersionCheckDir(Dir) then begin
+    Dir := '';
+    Exit;
+  end;
+  if not GetVersionNumbers(AddBackslash(Dir) + 'bin\64bit\obs64.exe', VersionMS, VersionLS) then
+    Exit;
+  Major := VersionMS shr 16;
+  Version := IntToStr(Major) + '.' + IntToStr(VersionMS and $FFFF) + '.' +
+    IntToStr(VersionLS shr 16);
+  Result := not IsTargetObsMajor(Major);
+end;
+
+procedure UninstallPreviousInstallationElsewhere;
+var
+  AppPath, AppDir, UninstallString, Uninstaller: String;
+  ResultCode, I: Integer;
+begin
+  if not RegQueryStringValue(HKLM32, UninstallKey, 'Inno Setup: App Path', AppPath) then
+    Exit;
+  AppDir := ExpandConstant('{app}');
+  if (AppPath = '') or (CompareText(AddBackslash(AppPath), AddBackslash(AppDir)) = 0) then
+    Exit;
+  if not RegQueryStringValue(HKLM32, UninstallKey, 'UninstallString', UninstallString) then
+    UninstallString := '';
+  Uninstaller := RemoveQuotes(UninstallString);
+  if (Uninstaller = '') or not FileExists(Uninstaller) then begin
+    Log(Format('Uninstaller of the previous installation not found: %s', [UninstallString]));
+    Exit;
+  end;
+
+  Log(Format('Uninstalling the previous installation in "%s".', [AppPath]));
+  if not Exec(Uninstaller, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_HIDE,
+    ewWaitUntilTerminated, ResultCode) then begin
+    Log(Format('Failed to run "%s": %s', [Uninstaller, SysErrorMessage(ResultCode)]));
+    Exit;
+  end;
+  if ResultCode <> 0 then begin
+    Log(Format('"%s" exited with code %d.', [Uninstaller, ResultCode]));
+    Exit;
+  end;
+
+  // The uninstaller deletes its own file after the process that Exec waited for has exited.
+  for I := 1 to UninstallerWaitSeconds * 10 do begin
+    if not FileExists(Uninstaller) then
+      Exit;
+    Sleep(100);
+  end;
+  Log(Format('"%s" was not deleted within %d seconds.', [Uninstaller, UninstallerWaitSeconds]));
+end;
+
+// Makes Setup ask to close OBS Studio while it holds the DLL that DeleteOtherPackageFiles deletes.
+procedure RegisterExtraCloseApplicationsResources;
+var
+  Dll: String;
+begin
+  if TryGetOtherPackageDll(Dll) and FileExists(Dll) then
+    RegisterExtraCloseApplicationsResource(False, Dll);
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+var
+  Dir, Version: String;
+begin
+  if (CurPageID = wpReady) and not WizardSilent and IsObsVersionMismatched(Dir, Version) then
+    MsgBox(GetVersionWarning(Dir, Version), mbError, MB_OK);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Dir, Version, Warning: String;
+begin
+  if IsObsVersionMismatched(Dir, Version) then begin
+    Warning := GetVersionWarning(Dir, Version);
+    StringChangeEx(Warning, #13#10#13#10, ' ', True);
+    Log('OBS Studio version check: ' + Warning);
+  end else if Version <> '' then
+    Log(Format('OBS Studio version check: OBS Studio %s in "%s" is supported.', [Version, Dir]))
+  else if Dir = '' then
+    Log('OBS Studio version check: skipped, the OBS Studio folder is unknown.')
+  else
+    Log(Format('OBS Studio version check: skipped, cannot read obs64.exe in "%s".', [Dir]));
+  Result := '';
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then begin
+    UninstallPreviousInstallationElsewhere;
+    DeleteOtherPackageFiles;
+  end;
+end;
