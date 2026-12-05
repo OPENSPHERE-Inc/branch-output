@@ -173,12 +173,14 @@ cmake --install build_x64 --component plugin-legacy --prefix release/Package-obs
 OBS 33 loads third-party plugins from a plugin folder:
 `C:\ProgramData\obs-studio\plugins\<module>\` holds `<module>.dll` and `data\`, and portable OBS
 reads `<OBS>\plugins\<module>\` instead.
-OBS 30.1–32.x do not read the plugin folder, and load plugins from `<OBS>\obs-plugins\64bit\` and
-`<OBS>\data\obs-plugins\<module>\`.
-OBS 33 still loads this layout, but labels it Legacy in Tools → Plugin Manager as a location that
-will stop working in the future
+OBS 30.1–32.x do not read `<module>.dll` there.
+They load plugins from `<OBS>\obs-plugins\64bit\` with `<OBS>\data\obs-plugins\<module>\`, and,
+except in portable mode, from `C:\ProgramData\obs-studio\plugins\<module>\bin\64bit\` with
+`<module>\data\`.
+OBS 33 still loads both of these layouts, but labels them Legacy in Tools → Plugin Manager as
+locations that will stop working in the future
 (see [Legacy plugin locations](https://obsproject.com/go/legacy-plugin-locations)).
-Each Windows build therefore gives two packages, from the CMake install components of
+Each Windows build gives two packages, from the CMake install components of
 `cmake/windows/helpers.cmake`.
 
 | | Package for OBS 33 or later | Package for OBS 30.1–32.x |
@@ -192,7 +194,7 @@ Each Windows build therefore gives two packages, from the CMake install componen
 | Extract the zip into | `C:\ProgramData\obs-studio\plugins\`, or `<OBS>\plugins\` of portable OBS 33 or later | The OBS folder |
 | Installer (`build.ps1 -installer`) | `<name>-<ver>-windows-x64-Installer-signed.exe` | `<name>-<ver>-windows-x64-obs30-32-Installer-signed.exe` |
 | ISCC define | None | `/DLegacy` |
-| Installer installs into | `{commonappdata}\obs-studio\plugins\osi-branch-output`, with no folder page | The folder chosen on the folder page, by default the OBS folder that `HKLM32\SOFTWARE\OBS Studio` gives |
+| Installer installs into | `{commonappdata}\obs-studio\plugins\osi-branch-output`, with no folder page | The folder chosen on the folder page, by default the previous installation's folder unless it is the plugin folder, and otherwise the OBS folder that `HKLM32\SOFTWARE\OBS Studio` gives |
 
 - `<name>` and `<ver>` are `name` and `version` of `buildspec.json`.
   - Every file name starts with `<name>-<ver>-windows-x64`, which the upload glob of
@@ -203,13 +205,22 @@ Each Windows build therefore gives two packages, from the CMake install componen
   per machine.
   - Installing into another folder than the previous installation uninstalls the previous one.
   - To put the plugin into several OBS installations, such as portable ones, use the zips.
-- Before copying the files (`CurStepChanged(ssInstall)`), an installer cleans up in this order.
+- Right before copying the first file, an installer cleans up in this order.
   Failures are logged, and the installation goes on.
   1. When the previous installation is in another folder, it runs that installation's uninstaller
      with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART` and waits up to 10 seconds for the
      uninstaller file to go.
      - The folder and the uninstaller come from `Inno Setup: App Path` and `UninstallString` of
        the `Software\Microsoft\Windows\CurrentVersion\Uninstall\<AppId>_is1` key under `HKLM32`.
+     - It runs the uninstaller as the user who started Setup (`ExecAsOriginalUser()`), so that a
+       file in the previous folder, which a user may have replaced, does not inherit the elevation
+       of Setup.
+       - The uninstaller of an installation made with administrator rights then asks for
+         elevation through UAC itself, even in a silent installation.
+       - When the user declines the UAC prompt, the previous files stay, and the new installation
+         replaces their uninstall entry.
+       - A Setup started elevated, such as with "Run as administrator", runs the uninstaller
+         elevated without the UAC prompt.
      - This also uninstalls an installation of an earlier version, which installed into the OBS
        folder.
   2. It deletes the known files of the other package, such as those a zip left.
@@ -219,8 +230,25 @@ Each Windows build therefore gives two packages, from the CMake install componen
        missing.
      - The installer of the package for OBS 30.1–32.x deletes
        `C:\ProgramData\obs-studio\plugins\osi-branch-output\`.
-- An installer registers the other package's DLL with `RegisterExtraCloseApplicationsResources()`,
-  so Setup asks to close OBS while OBS holds that DLL.
+- The cleanup is `CleanUpBeforeCopyingFiles()`, the `BeforeInstall` of the `[Files]` entry.
+  - Setup closes the applications chosen on the Preparing to Install page after
+    `CurStepChanged(ssInstall)`, and runs the cleanup after that.
+  - `BeforeInstall` runs for each file, and `CleanedUp` makes the cleanup run once.
+- When the previous installation is in another folder, the Ready page shows that folder as the
+  previous installation to be removed, with a note that its uninstaller may ask for administrator
+  permission (`UpdateReadyMemo()`).
+  - The installer of the package for OBS 33 or later adds that portable OBS does not load plugins
+    from the destination, and suggests cancelling Setup and using the zip to keep the plugin in
+    portable OBS, when the previous folder may belong to portable OBS (`MayBePortableObsDir()`).
+    - That is when the folder differs from the OBS folder that `HKLM32\SOFTWARE\OBS Studio`
+      gives, that value is missing, or the folder holds a marker of portable mode
+      (`portable_mode`, `obs_portable_mode`, `portable_mode.txt`, or `obs_portable_mode.txt`).
+- An installer registers the DLLs that the cleanup deletes with
+  `RegisterExtraCloseApplicationsResources()`, so Setup asks to close OBS while OBS holds one of
+  them.
+  - Of the following, it registers those that exist: the other package's DLL and, when the
+    previous installation is in another folder, `obs-plugins\64bit\osi-branch-output.dll` and
+    `osi-branch-output.dll` in that folder.
 - Version warning: an installer reads the file version of `bin\64bit\obs64.exe`.
   - The installer of the package for OBS 33 or later reads it in the OBS folder that
     `HKLM32\SOFTWARE\OBS Studio` gives, and the installer of the package for OBS 30.1–32.x in the
@@ -607,9 +635,19 @@ Format is checked in CI via `.github/workflows/check-format.yaml` using reusable
     folder, and OBS 30.1–32.x loads it.
   - Switching between the packages with the installers, in both directions, removes the other
     package's files and its uninstaller, and Installed apps in Windows Settings lists one entry.
-    - While OBS runs with the other package's DLL loaded, the installer asks to close OBS.
+    - When the installer is started without elevation, the previous installation's uninstaller
+      asks for elevation through UAC during the installation, and accepting it removes the
+      previous files and uninstaller.
+    - While OBS runs with the other package's DLL loaded, the installer asks to close OBS, and
+      when it is told to close OBS automatically, none of the other package's files remain.
   - Installing the package for OBS 33 or later over an installation of an earlier version, which
     installed into the OBS folder, removes the earlier version's files from the OBS folder.
+  - Updating an installation of an earlier version in portable OBS with the installer of the
+    package for OBS 33 or later shows, on the Ready page, that folder as the previous installation
+    to be removed and the note on portable OBS.
+    - While that portable OBS runs with the plugin loaded, the installer asks to close OBS.
+  - Updating an installation in another folder than the OBS folder, such as portable OBS, with the
+    installer of the package for OBS 30.1–32.x shows that folder by default on the folder page.
   - The installers remove the known files of the other package that its zip left (see the
     cleanup in Windows Packages).
   - Installing the package for OBS 33 or later on OBS 32.x or earlier, or the package for OBS
