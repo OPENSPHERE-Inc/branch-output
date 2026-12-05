@@ -431,7 +431,16 @@ end
 - Python スクリプトを使用する場合、OBS の **Tools → Scripts** で Python Settings の設定が必要です。
 - Lua スクリプトは追加設定不要です。
 
-インストールパス: Windows では OBS インストールパスの `data\obs-plugins\osi-branch-output\scripts\`、macOS / Linux では標準の OBS プラグインデータディレクトリ。
+インストールパス:
+
+- Windows:
+  - OBS 33 以降向けのパッケージ:
+    `C:\ProgramData\obs-studio\plugins\osi-branch-output\data\scripts\`。
+    - ポータブル版 OBS では、OBS フォルダーの `plugins\osi-branch-output\data\scripts\`。
+  - OBS 30.1〜32.x 向けのパッケージ（ファイル名に `-obs30-32` を含む）:
+    OBS のインストールフォルダー、またはポータブル版 OBS のフォルダーの
+    `data\obs-plugins\osi-branch-output\scripts\`。
+- macOS / Linux: 標準の OBS プラグインデータディレクトリ。
 
 #### 共通のセットアップ
 

@@ -438,7 +438,16 @@ Two variants are bundled: **Python** (`.py`) and **Lua** (`.lua`). Both implemen
 - Python scripts require Python Settings to be configured under **Tools → Scripts**.
 - Lua scripts need no extra configuration.
 
-Install path: `data\obs-plugins\osi-branch-output\scripts\` under the OBS install directory on Windows; the standard OBS plugin data directory on macOS / Linux.
+Install path:
+
+- Windows:
+  - Package for OBS 33 or later:
+    `C:\ProgramData\obs-studio\plugins\osi-branch-output\data\scripts\`.
+    - With portable OBS, `plugins\osi-branch-output\data\scripts\` under the OBS folder.
+  - Package for OBS 30.1–32.x, whose file name contains `-obs30-32`:
+    `data\obs-plugins\osi-branch-output\scripts\` under the OBS install directory or the portable
+    OBS folder.
+- macOS / Linux: the standard OBS plugin data directory.
 
 #### Common setup
 
