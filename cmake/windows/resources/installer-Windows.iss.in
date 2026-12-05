@@ -250,7 +250,7 @@ end;
 
 procedure UninstallPreviousInstallationElsewhere;
 var
-  AppPath, UninstallString, Uninstaller: String;
+  AppPath, UninstallString, Uninstaller, StatusText, FilenameText: String;
   ResultCode, I: Integer;
   Started: Boolean;
 begin
@@ -264,32 +264,42 @@ begin
     Exit;
   end;
 
-  // The previous folder may be writable without elevation, so its uninstaller must not inherit
-  // the elevation of Setup.
   Log(Format('Uninstalling the previous installation in "%s".', [AppPath]));
-  Started := False;
+  StatusText := WizardForm.StatusLabel.Caption;
+  FilenameText := WizardForm.FilenameLabel.Caption;
+  WizardForm.StatusLabel.Caption := 'Uninstalling the previous installation of {#MyAppName}...';
+  WizardForm.FilenameLabel.Caption :=
+    'The uninstaller of the previous installation may ask for administrator permission.';
   try
-    Started := ExecAsOriginalUser(Uninstaller, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '',
-      SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    // The previous folder may be writable without elevation, so its uninstaller must not inherit
+    // the elevation of Setup.
+    Started := False;
+    try
+      Started := ExecAsOriginalUser(Uninstaller, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '',
+        SW_HIDE, ewWaitUntilTerminated, ResultCode);
+      if not Started then
+        Log(Format('Failed to run "%s": %s', [Uninstaller, SysErrorMessage(ResultCode)]));
+    except
+      Log(Format('Failed to run "%s": %s', [Uninstaller, GetExceptionMessage]));
+    end;
     if not Started then
-      Log(Format('Failed to run "%s": %s', [Uninstaller, SysErrorMessage(ResultCode)]));
-  except
-    Log(Format('Failed to run "%s": %s', [Uninstaller, GetExceptionMessage]));
-  end;
-  if not Started then
-    Exit;
-  if ResultCode <> 0 then begin
-    Log(Format('"%s" exited with code %d.', [Uninstaller, ResultCode]));
-    Exit;
-  end;
-
-  // The uninstaller deletes its own file after the process that was waited for has exited.
-  for I := 1 to UninstallerWaitSeconds * 10 do begin
-    if not FileExists(Uninstaller) then
       Exit;
-    Sleep(100);
+    if ResultCode <> 0 then begin
+      Log(Format('"%s" exited with code %d.', [Uninstaller, ResultCode]));
+      Exit;
+    end;
+
+    // The uninstaller deletes its own file after the process that was waited for has exited.
+    for I := 1 to UninstallerWaitSeconds * 10 do begin
+      if not FileExists(Uninstaller) then
+        Exit;
+      Sleep(100);
+    end;
+    Log(Format('"%s" was not deleted within %d seconds.', [Uninstaller, UninstallerWaitSeconds]));
+  finally
+    WizardForm.StatusLabel.Caption := StatusText;
+    WizardForm.FilenameLabel.Caption := FilenameText;
   end;
-  Log(Format('"%s" was not deleted within %d seconds.', [Uninstaller, UninstallerWaitSeconds]));
 end;
 
 procedure RegisterCloseApplicationsDll(const Dll, RegisteredDll: String);
@@ -336,8 +346,9 @@ begin
   AppendMemoSection(Memo, MemoGroupInfo, NewLine);
   AppendMemoSection(Memo, MemoTasksInfo, NewLine);
   if TryGetPreviousAppDirElsewhere(PreviousDir) then begin
-    Section := 'Previous installation to be removed:' + NewLine + Space + PreviousDir + NewLine +
-      Space + 'Setup runs its uninstaller, which may ask for administrator permission.';
+    Section := 'Previous installation of {#MyAppName} to be removed:' + NewLine + Space +
+      PreviousDir + NewLine + Space + 'Setup runs the uninstaller of that installation, ' +
+      'which may ask for administrator permission.';
     if MayBePortableObsDir(PreviousDir) then
       Section := Section + NewLine + Space +
         'Portable OBS Studio does not load plugins from the destination location.' + NewLine +

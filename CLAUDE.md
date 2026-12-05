@@ -217,10 +217,20 @@ Each Windows build gives two packages, from the CMake install components of
        of Setup.
        - The uninstaller of an installation made with administrator rights then asks for
          elevation through UAC itself, even in a silent installation.
-       - When the user declines the UAC prompt, the previous files stay, and the new installation
-         replaces their uninstall entry.
+       - When the user declines the UAC prompt, the uninstaller removes nothing, but the
+         installation goes on: the new installation replaces the uninstall entry, and step 2 still
+         runs, so what remains depends on the previous folder.
+         - The plugin folder, when switching to the package for OBS 30.1–32.x: step 2 deletes the
+           whole folder, the uninstaller included, so nothing remains.
+         - The OBS folder that `HKLM32\SOFTWARE\OBS Studio` gives, with the installer of the
+           package for OBS 33 or later: step 2 deletes the plugin files, and only the uninstaller
+           files, such as `unins000.exe`, remain.
+         - Any other case, such as a folder of portable OBS: all the previous files remain.
        - A Setup started elevated, such as with "Run as administrator", runs the uninstaller
          elevated without the UAC prompt.
+     - While the uninstaller runs and Setup waits for its file to go, the installing page says
+       that the previous installation is being uninstalled and that the uninstaller may ask for
+       administrator permission.
      - This also uninstalls an installation of an earlier version, which installed into the OBS
        folder.
   2. It deletes the known files of the other package, such as those a zip left.
@@ -636,8 +646,14 @@ Format is checked in CI via `.github/workflows/check-format.yaml` using reusable
   - Switching between the packages with the installers, in both directions, removes the other
     package's files and its uninstaller, and Installed apps in Windows Settings lists one entry.
     - When the installer is started without elevation, the previous installation's uninstaller
-      asks for elevation through UAC during the installation, and accepting it removes the
-      previous files and uninstaller.
+      asks for elevation through UAC during the installation, and while the prompt waits, the
+      installing page says that the previous installation is being uninstalled.
+      - Accepting the prompt removes the previous files and uninstaller.
+      - Declining it lets the installation go on and finish, Installed apps lists one entry, and
+        the files that remain are those that the cleanup in Windows Packages describes for the
+        previous folder.
+    - When the installer is started with "Run as administrator", the previous installation's
+      uninstaller runs without a UAC prompt and removes the previous files and uninstaller.
     - While OBS runs with the other package's DLL loaded, the installer asks to close OBS, and
       when it is told to close OBS automatically, none of the other package's files remain.
   - Installing the package for OBS 33 or later over an installation of an earlier version, which
