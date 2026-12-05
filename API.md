@@ -447,6 +447,13 @@ Install path:
   - Package for OBS 30.1–32.x, whose file name contains `-obs30-32`:
     `data\obs-plugins\osi-branch-output\scripts\` under the OBS install directory or the portable
     OBS folder.
+  - Switching to the other package moves the scripts.
+    - An update from 1.1.1 or earlier to the package for OBS 33 or later does too, because those
+      versions used the path of the package for OBS 30.1–32.x.
+    - Tools → Scripts keeps the path each script was added from: once the installer removes the
+      old files, a script added from there stops running, and the error appears only in the
+      Script Log and the OBS log.
+    - Note the script's settings, remove it, add it again from the new path, and set it up again.
 - macOS / Linux: the standard OBS plugin data directory.
 
 #### Common setup
