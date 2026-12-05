@@ -264,8 +264,10 @@ Each Windows build gives two packages, from the CMake install components of
     cleanup deletes, `obs-plugins\64bit\osi-branch-output.dll` / `.pdb` and
     `data\obs-plugins\osi-branch-output\` in the recorded previous folder, and the recorded
     uninstaller with its `.dat` and `.msg`.
-  - The page says not to run the listed uninstaller, and to keep the files in the previous folder
-    when it may belong to portable OBS that still uses the plugin.
+  - The page says not to run the listed uninstaller.
+  - The page of the installer of the package for OBS 33 or later also says to keep the files in
+    the previous folder when it may belong to portable OBS that still uses the plugin
+    (`MayBePortableObsDir()`).
   - Without remaining files, the page is skipped (`ShouldSkipPage()`).
 - An installer registers the other package's DLL, when it exists, with
   `RegisterExtraCloseApplicationsResources()`, so Setup asks to close OBS while OBS holds it.
