@@ -210,7 +210,8 @@ Each Windows build gives two packages, from the CMake install components of
     `Software\Microsoft\Windows\CurrentVersion\Uninstall\<AppId>_is1` key under `HKLM32`.
   - Once the destination is known, a message box asks the user to uninstall the previous
     installation from Installed apps in Windows Settings first
-    (`AskToUninstallPreviousInstallationFirst()`).
+    (`AskToUninstallPreviousInstallationFirst()`), when the previous installation's uninstaller
+    (`UninstallString`) exists; otherwise Setup only logs that it is missing.
     - The installer of the package for OBS 33 or later shows it at start (`InitializeSetup()`),
       and the installer of the package for OBS 30.1–32.x on leaving the folder page
       (`NextButtonClick()`).
@@ -222,9 +223,12 @@ Each Windows build gives two packages, from the CMake install components of
       - The installer of the package for OBS 30.1–32.x closes the wizard without the exit
         confirmation (`CancelButtonClick()`, exit code 2).
     - No lets the installation go on.
+    - Cancel, which the message box has only with the note on portable OBS below, exits Setup
+      without opening Installed apps.
     - It appears once per Setup run, and not in a silent installation.
   - The Ready page shows that folder, says that Setup does not run its uninstaller, and asks the
-    user to uninstall it from Installed apps before clicking Install (`UpdateReadyMemo()`).
+    user to uninstall it from Installed apps before clicking Install (`UpdateReadyMemo()`), when
+    that uninstaller exists.
   - When the previous folder may belong to portable OBS (`MayBePortableObsDir()`), the message box
     and the Ready page of the installer of the package for OBS 33 or later add that portable OBS
     does not load plugins from the destination, and suggest cancelling Setup and using the zip to
@@ -665,11 +669,15 @@ Format is checked in CI via `.github/workflows/check-format.yaml` using reusable
     - No UAC prompt of the previous installation's uninstaller appears during the installation.
     - While OBS runs with the other package's DLL loaded, the installer asks to close OBS, and
       when it is told to close OBS automatically, none of the other package's files remain.
+  - With an uninstall entry whose uninstaller is missing, such as after deleting the previous
+    installation's folder, neither the message box nor the previous installation on the Ready
+    page appears, and the installation finishes with one entry in Installed apps.
   - Installing the package for OBS 33 or later over an installation of an earlier version, which
     installed into the OBS folder, behaves as the switch to the package for OBS 33 or later above.
   - Updating an installation of an earlier version in portable OBS with the installer of the
     package for OBS 33 or later shows the note on portable OBS in the message box and on the Ready
     page.
+    - Cancel in that message box exits Setup without opening Installed apps.
     - After answering No and installing, the files in that folder remain, and the Remaining Files
       page lists them with the note to keep them while that portable OBS uses the plugin.
   - Updating an installation in another folder than the OBS folder, such as portable OBS, with the

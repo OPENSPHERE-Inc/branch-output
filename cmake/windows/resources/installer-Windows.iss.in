@@ -59,6 +59,7 @@ const
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{@UUID_APP@}_is1';
   FirstPluginsFolderObsMajor = 33;
   InstalledAppsUri = 'ms-settings:appsfeatures';
+  InstalledAppsName = 'Installed apps in Windows Settings (Apps & features on Windows 10)';
   ParagraphBreak = #13#10#13#10;
 
 var
@@ -103,6 +104,13 @@ begin
     Path := RemoveQuotes(UninstallString);
     Result := Path <> '';
   end;
+end;
+
+function PreviousUninstallerExists: Boolean;
+var
+  Uninstaller: String;
+begin
+  Result := TryGetPreviousUninstaller(Uninstaller) and FileExists(Uninstaller);
 end;
 
 // When IsDir is False, Path may end with a wildcard file name.
@@ -305,24 +313,29 @@ begin
     Log(Format('Failed to open "%s": %s', [InstalledAppsUri, GetExceptionMessage]));
   end;
   if not Opened then
-    MsgBox('Setup could not open Installed apps. Open it in Windows Settings, uninstall ' +
-      '{#MyAppName}, and then run Setup again.', mbError, MB_OK);
+    MsgBox('Setup could not open ' + InstalledAppsName + '. Close OBS Studio, open it from Apps ' +
+      'in Windows Settings, uninstall {#MyAppName}, and then run Setup again.', mbError, MB_OK);
 end;
 
-// Shown once, when the destination is known. True when the user chose to exit Setup and uninstall
-// the previous installation first.
+// Shown once, when the destination is known. True when the user chose to exit Setup.
 function AskToUninstallPreviousInstallationFirst(const DestDir: String): Boolean;
 var
   PreviousDir, Text, PortableNote: String;
+  Buttons, Answer: Integer;
 begin
   Result := False;
   if WizardSilent or PreviousInstallationNotified or not TryGetPreviousAppDir(PreviousDir) or
     IsSameDir(PreviousDir, DestDir) then
     Exit;
   PreviousInstallationNotified := True;
+  if not PreviousUninstallerExists then begin
+    Log(Format('The uninstaller of the previous installation in "%s" ' +
+      'is not found.', [PreviousDir]));
+    Exit;
+  end;
   Text := 'A previous installation of {#MyAppName} is in another folder:' + #13#10 + PreviousDir +
     ParagraphBreak +
-    'Uninstall it from Installed apps in Windows Settings before installing. ' +
+    'Close OBS Studio, and then uninstall it from ' + InstalledAppsName + ' before installing. ' +
     'Setup does not run its uninstaller.' + ParagraphBreak +
     'If you install without uninstalling it, Installed apps lists only the new installation, ' +
     'and Setup lists the files of the previous installation that remain when it finishes.';
@@ -332,12 +345,19 @@ begin
   Text := Text + ParagraphBreak + 'Open Installed apps and exit Setup now? ' +
     'After uninstalling {#MyAppName} there, run Setup again. ' +
     'Click No to continue without uninstalling it.';
+  if PortableNote <> '' then begin
+    Text := Text + ' Click Cancel to exit Setup without opening Installed apps.';
+    Buttons := MB_YESNOCANCEL;
+  end else
+    Buttons := MB_YESNO;
   Log(Format('The previous installation is in "%s".', [PreviousDir]));
-  Result := MsgBox(Text, mbConfirmation, MB_YESNO) = IDYES;
-  if Result then begin
+  Answer := MsgBox(Text, mbConfirmation, Buttons);
+  if Answer = IDYES then begin
     Log('Exiting Setup for the uninstallation of the previous installation.');
     OpenInstalledApps;
-  end;
+  end else if Answer = IDCANCEL then
+    Log('Exiting Setup without opening Installed apps.');
+  Result := (Answer = IDYES) or (Answer = IDCANCEL);
 end;
 
 // Makes Setup ask to close OBS Studio while it holds a DLL that the cleanup deletes.
@@ -370,10 +390,11 @@ begin
   AppendMemoSection(Memo, MemoComponentsInfo, NewLine);
   AppendMemoSection(Memo, MemoGroupInfo, NewLine);
   AppendMemoSection(Memo, MemoTasksInfo, NewLine);
-  if TryGetPreviousAppDirElsewhere(PreviousDir) then begin
+  if TryGetPreviousAppDirElsewhere(PreviousDir) and PreviousUninstallerExists then begin
     Section := 'Previous installation of {#MyAppName} in another folder:' + NewLine + Space +
       PreviousDir + NewLine + Space + 'Setup does not run its uninstaller.' + NewLine + Space +
-      'Uninstall it from Installed apps in Windows Settings before clicking Install.';
+      'Close OBS Studio, and then uninstall it from ' + InstalledAppsName +
+      ' before clicking Install.';
     PortableNote := GetPortableNote(PreviousDir, NewLine + Space);
     if PortableNote <> '' then
       Section := Section + NewLine + Space + PortableNote;
@@ -449,8 +470,7 @@ begin
       if List.IndexOf(RecordedPreviousUninstaller) >= 0 then
         Text := Text + ParagraphBreak +
           Format('Do not run "%s": ', [ExtractFileName(RecordedPreviousUninstaller)]) +
-          'it would remove the new installation of {#MyAppName} from Installed apps in ' +
-          'Windows Settings.';
+          'it would remove the new installation of {#MyAppName} from ' + InstalledAppsName + '.';
       if (RecordedPreviousDir <> '') and MayBePortableObsDir(RecordedPreviousDir) then
         Text := Text + ParagraphBreak +
           Format('If portable OBS Studio in "%s" still uses the plugin, ', [RecordedPreviousDir]) +
