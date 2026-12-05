@@ -12,7 +12,7 @@ Run the cases in `.claude/skills/regression/cases.md` on each target OBS version
 The user may specify the following; interpret `$ARGUMENTS` accordingly.
 
 - A subset of the target versions (default all four).
-- The plugin build under test: a folder in install layout (`obs-plugins/64bit/osi-branch-output.dll`, `data/obs-plugins/osi-branch-output/`). When omitted, build the current checkout with `build.ps1` and use `release/Package`.
+- The plugin build under test: the package for each selected version, each a folder in install layout or a release zip. The package for OBS 33.0 and later holds `osi-branch-output/osi-branch-output.dll`, with its `.pdb` when the package has one, and `osi-branch-output/data/` (its zip name has no `-obs30-32`); the package for OBS 30.1–32.x holds `obs-plugins/64bit/osi-branch-output.dll`, with its `.pdb` when the package has one, and `data/obs-plugins/osi-branch-output/` (its zip name ends in `-windows-x64-obs30-32.zip`). When the user gives no build, build the current checkout with `build.ps1` and use `release/Package` and `release/Package-obs30-32` respectively. When the user gives a build that lacks the package a selected version needs, stop and ask the user for it.
 - Case IDs to run (default all).
 - An existing report to resume: reuse the work folder and the build recorded in the report, and run only the cells that have no result. When the work folder is gone, redo Step 1 at the recorded work folder path with the OBS releases recorded in the report, without creating a new report, and before a case that relies on an earlier case's setup (R14 on R13's hotkey assignments, the M cases on M01's Program Output), redo that setup.
 
@@ -24,6 +24,7 @@ The user may specify the following; interpret `$ARGUMENTS` accordingly.
   - `<work>/obs-{version}/`: the extracted OBS of each version. `<root>` below is the folder in it that contains `bin/64bit/obs64.exe`.
   - `<work>/media/`: test media shared by all versions.
   - `<root>/work/`: recordings and receiver captures of that version.
+  - `<plugin-data>`: the plugin's data folder in that version: `<root>/plugins/osi-branch-output/data/` on 33.0 and later, `<root>/data/obs-plugins/osi-branch-output/` on 30.1–32.x.
 - `.claude/tmp/regression-report/{plugin-version}-{YYYYMMDD-HHmmss}/`: the report and its evidence. It stays when `<work>` is deleted.
 
 ## Ground rules
@@ -85,7 +86,10 @@ The user may specify the following; interpret `$ARGUMENTS` accordingly.
 
 1. Set `{YYYYMMDD-HHmmss}` and create `<work>`. When `%APPDATA%\obs-studio` exists, back it up to `<work>/appdata-obs-studio/`, leaving out the browser cache `plugin_config/obs-browser/`.
 2. For each target version, pick the release (newest non-prerelease 33.0.x, newest non-prerelease 32.2.x, newest non-prerelease 31.1.x, 30.1.2) and download its Windows x64 zip into `<work>`, not the installer or the PDBs: `OBS-Studio-{version}-Windows-x64.zip`, or `OBS-Studio-{version}.zip` on 30.1.2. When the release lists a SHA-256 digest for the asset, verify the download against it. Extract it to `<work>/obs-{version}/`.
-3. Obtain the build under test and deploy it to every instance in the legacy layout, where the release packages install it (#241) and which 33.0 still loads: put `osi-branch-output.dll` and `.pdb` in `<root>/obs-plugins/64bit/`, and the `data/obs-plugins/osi-branch-output/` folder in `<root>/data/obs-plugins/`, creating these folders when the zip lacks them (33.0's zip has neither). Put nothing in 33.0's new plugin folder `<root>/plugins/` or its bundled-module folder `<root>/core/`. Record the DLL's SHA-256.
+3. Obtain the build under test and deploy to each instance the package for its version, where that version loads it:
+   - 33.0 and later: copy the package's `osi-branch-output/` folder to `<root>/plugins/osi-branch-output/`. Put nothing in the legacy plugin folders `<root>/obs-plugins/` and `<root>/data/obs-plugins/`, or in the bundled-module folder `<root>/core/`.
+   - 30.1–32.x: put `osi-branch-output.dll`, and its `.pdb` when the package has one, in `<root>/obs-plugins/64bit/`, and the `data/obs-plugins/osi-branch-output/` folder in `<root>/data/obs-plugins/`. Put nothing in `<root>/plugins/`.
+   - The deployed DLLs must be identical: record their SHA-256, and when they differ, stop and report to the user.
 4. Launch each instance once. Read `{plugin-version}` from `[osi-branch-output] Plugin loaded successfully (version {plugin-version})`. If the plugin does not load, or the version is not that of the build under test, stop and report to the user.
 5. Create the report at `.claude/tmp/regression-report/{plugin-version}-{YYYYMMDD-HHmmss}/report.md` from the template `.claude/skills/regression/templates/report.md` (read it to learn the report skeleton), filling in the work folder, the build, and the OBS downloads. Keep evidence files (ffprobe output, log excerpts) in the same folder. Write the report in the language the user converses in.
 6. Build the fixture described in `cases.md` on each instance: generate the media once with `media.py <work>/media`, then, with the instance closed, run `fixture.py --config <root>/config/obs-studio --media <work>/media --rec <root>/work --obs-version {version} --ws-port <port>` (the obs-websocket port under Tools).

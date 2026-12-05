@@ -201,7 +201,7 @@ Do and Pass, with a filter on `Quad` and recording on:
 
 ## R17 File name override scripts, Lua — all
 
-Do: load `recording-filename-from-text.lua` and `replay-buffer-filename-from-text.lua` from `<root>/data/obs-plugins/osi-branch-output/scripts/`: with OBS closed, append `{"path": "{absolute path with forward slashes}", "settings": {}}` for each to `modules.scripts-tool` in `<root>/config/obs-studio/basic/scenes/BORegression.json`. In Tools → Scripts, set each script's text source to `Name` and its filter to the one on `Media`. Record with "Only split manually".
+Do: load `recording-filename-from-text.lua` and `replay-buffer-filename-from-text.lua` from `<plugin-data>/scripts/`: with OBS closed, append `{"path": "{absolute path with forward slashes}", "settings": {}}` for each to `modules.scripts-tool` in `<root>/config/obs-studio/basic/scenes/BORegression.json`. In Tools → Scripts, set each script's text source to `Name` and its filter to the one on `Media`. Record with "Only split manually".
 
 Pass:
 
@@ -367,7 +367,7 @@ Do and Pass:
 1. Script of the previous release: write `recording-filename-from-text.lua` of the release 1.0.13, the last whose scripts know only `get_filter_list`, to `<work>/scripts-1.0.13/` with `git show 1.0.13:data/scripts/recording-filename-from-text.lua` (`git fetch --tags` first when the tag is missing), and load it as R17's Do does. In Tools → Scripts, set its text source to `Name` and its filter to the one on `Media`.
    - Its filter list has the filter on `Media` and no `Program 1`.
    - The filter's recording splits to a file whose name starts with `M09`.
-2. Update: quit OBS. In `BORegression.json`, point that script's `path` at the bundled `recording-filename-from-text.lua`, keeping its `settings`, and also load `replay-buffer-filename-from-text.lua` as R17's Do does. Launch OBS.
+2. Update: quit OBS. In `BORegression.json`, point that script's `path` at the bundled `recording-filename-from-text.lua` in `<plugin-data>/scripts/`, keeping its `settings`, and also load `replay-buffer-filename-from-text.lua` as R17's Do does. Launch OBS.
    - The recording script shows `Name` and `Media / Branch Output`, the filter chosen in step 1. Its Branch Output list has `Media / Branch Output` and `[Program] Program 1`, and nothing else besides "(Select a Branch Output)".
    - The filter's newest recording file starts with `M09`.
    - Switch the profile to `BORegression2`, wait 5 s, and switch back: no `Recording filename format updated` line is logged, and the filter's newest recording file still starts with `M09`.

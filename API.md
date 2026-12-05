@@ -438,7 +438,27 @@ Two variants are bundled: **Python** (`.py`) and **Lua** (`.lua`). Both implemen
 - Python scripts require Python Settings to be configured under **Tools → Scripts**.
 - Lua scripts need no extra configuration.
 
-Install path: `data\obs-plugins\osi-branch-output\scripts\` under the OBS install directory on Windows; the standard OBS plugin data directory on macOS / Linux.
+Install path:
+
+- Windows:
+  - Package for OBS 33 or later:
+    `C:\ProgramData\obs-studio\plugins\osi-branch-output\data\scripts\`.
+    - With portable OBS, `plugins\osi-branch-output\data\scripts\` under the OBS folder.
+  - Package for OBS 30.1–32.x, whose file name contains `-obs30-32`:
+    `data\obs-plugins\osi-branch-output\scripts\` under the OBS install directory or the portable
+    OBS folder.
+  - Switching to the other package moves the scripts.
+    - An update from 1.1.1 or earlier to the package for OBS 33 or later does too, because those
+      versions used the path of the package for OBS 30.1–32.x.
+    - Tools → Scripts keeps the path each script was added from, separately in each scene
+      collection: once the old files are removed, a script added from there stops running, and
+      the error appears only in the Script Log and the OBS log.
+    - Before uninstalling the previous installation, running the installer, or deleting the old
+      files, note the script's settings in each scene collection that uses it, because
+      Tools → Scripts cannot show them once the file is gone.
+    - After the installation, in each of those scene collections, remove the script, add it again
+      from the new path, and set it up again.
+- macOS / Linux: the standard OBS plugin data directory.
 
 #### Common setup
 

@@ -76,6 +76,55 @@ More reliable and proper audio handling.
 
 Please download latest install package from [Release](https://github.com/OPENSPHERE-Inc/branch-output/releases)
 
+On Windows, download the package that matches your OBS Studio version:
+
+- OBS 33 or later: the package whose file name does not contain `-obs30-32`.
+  - Installer: installs the plugin into `C:\ProgramData\obs-studio\plugins\osi-branch-output\`.
+  - zip: extract it into `C:\ProgramData\obs-studio\plugins\`, or into the `plugins\` folder of
+    portable OBS.
+- OBS 30.1–32.x: the package whose file name contains `-obs30-32`.
+  - Installer: installs the plugin into the folder you choose during setup, which defaults to the
+    folder of the previous installation, or else to the OBS install folder.
+  - zip: extract it into the OBS install folder, such as `C:\Program Files\obs-studio\`, or into
+    the portable OBS folder.
+- Portable OBS 33 or later, or several OBS installations: use the zip.
+  - Portable OBS does not load plugins from `C:\ProgramData\obs-studio\plugins\`.
+  - The two installers share one installation per machine, so Installed apps in Windows Settings
+    (Apps & features on Windows 10) lists only the last installation.
+
+## Updating or switching packages on Windows
+
+The package for OBS 30.1–32.x, like Branch Output 1.1.1 and earlier, installs the plugin into the
+OBS install folder, and the package for OBS 33 or later into `C:\ProgramData\obs-studio\plugins\`.
+The installer does not uninstall a previous installation in another folder.
+
+If you use the bundled scripts, check [Using the Sample Scripts](./API.md#using-the-sample-scripts)
+in the API reference first, because their path may change.
+
+1. When updating from version 1.1.1 or earlier with the package for OBS 33 or later, or when
+   switching between the packages, close OBS, and then uninstall `osi-branch-output` from
+   Installed apps in Windows Settings (Apps & features on Windows 10) before installing.
+   - Updating in the same folder needs no uninstallation, and the installer of the package for
+     OBS 30.1–32.x then chooses that folder by default.
+   - When the installer finds a previous installation in another folder, it offers to open
+     Installed apps and exit. Run the installer again after uninstalling, or, to keep the plugin
+     in portable OBS, use the zip instead.
+2. If you installed without uninstalling it, or switched between the zips, close OBS and delete
+   the files of the other package by hand.
+   - After installing, the installer lists the files that remain.
+   - In the OBS install folder, such as `C:\Program Files\obs-studio\`, or in the portable OBS
+     folder:
+     - `obs-plugins\64bit\osi-branch-output.dll`
+     - `obs-plugins\64bit\osi-branch-output.pdb`
+     - `data\obs-plugins\osi-branch-output\`
+     - The uninstaller files that the installer lists, such as `unins000.exe`, `unins000.dat`,
+       and `unins000.msg`.
+       - Delete only the files that the installer lists, because the installers of other
+         plugins use the same names.
+       - Do not run that uninstaller: it would remove the new installation from Installed apps.
+   - Of the package for OBS 33 or later: `C:\ProgramData\obs-studio\plugins\osi-branch-output\`,
+     or `plugins\osi-branch-output\` in the portable OBS folder.
+
 # User manual
 
 1. Add "Branch Output" as effect filters to any "Source" or "Scene" (NOTE: "Scene" has no audio defaultly)

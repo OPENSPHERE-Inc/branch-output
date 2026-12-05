@@ -1,7 +1,7 @@
 # Branch Output {plugin_version} regression test
 
 - Work folder: {path of `<work>`}
-- Build: {commit or package path}, DLL SHA-256 {hash}
+- Build: {commit, or the path of the package for each version}, DLL SHA-256 {hash}
 - OBS: {version}: {asset name}, digest {verified / not published} (one line per version)
 - Machine: {OS, CPU, GPU, available hardware encoders}
 - Date: {YYYY-MM-DD}
