@@ -89,8 +89,8 @@ On Windows, download the package that matches your OBS Studio version:
     the portable OBS folder.
 - Portable OBS 33 or later, or several OBS installations: use the zip.
   - Portable OBS does not load plugins from `C:\ProgramData\obs-studio\plugins\`.
-  - Both installers manage one installation per machine, so installing into another folder
-    uninstalls the previous installation.
+  - The two installers share one installation per machine, so installing into another folder
+    uninstalls the previous installation, whichever installer made it.
 
 # User manual
 
