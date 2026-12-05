@@ -450,10 +450,13 @@ Install path:
   - Switching to the other package moves the scripts.
     - An update from 1.1.1 or earlier to the package for OBS 33 or later does too, because those
       versions used the path of the package for OBS 30.1–32.x.
-    - Tools → Scripts keeps the path each script was added from: once the installer removes the
-      old files, a script added from there stops running, and the error appears only in the
-      Script Log and the OBS log.
-    - Note the script's settings, remove it, add it again from the new path, and set it up again.
+    - Tools → Scripts keeps the path each script was added from, separately in each scene
+      collection: once the installer removes the old files, a script added from there stops
+      running, and the error appears only in the Script Log and the OBS log.
+    - Before running the installer, note the script's settings in each scene collection that uses
+      it, because Tools → Scripts cannot show them once the file is gone.
+    - After the installation, in each of those scene collections, remove the script, add it again
+      from the new path, and set it up again.
 - macOS / Linux: the standard OBS plugin data directory.
 
 #### Common setup
