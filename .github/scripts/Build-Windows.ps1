@@ -53,16 +53,14 @@ function Build {
     }
 
     Push-Location -Stack BuildTemp
-    if ( ! ( ( $SkipAll ) -or ( $SkipBuild ) ) ) {
-        Ensure-Location $ProjectRoot
+    Ensure-Location $ProjectRoot
 
+    if ( ! ( ( $SkipAll ) -or ( $SkipBuild ) ) ) {
         $CmakeArgs = @()
         $CmakeBuildArgs = @()
-        $CmakeInstallArgs = @()
 
         if ( $VerbosePreference -eq 'Continue' ) {
             $CmakeBuildArgs += ('--verbose')
-            $CmakeInstallArgs += ('--verbose')
         }
 
         if ( $DebugPreference -eq 'Continue' ) {
@@ -83,20 +81,39 @@ function Build {
             '--', '/consoleLoggerParameters:Summary', '/noLogo'
         )
 
-        $CmakeInstallArgs += @(
-            '--install', "build_${Target}"
-            '--prefix', "${ProjectRoot}/release/${Configuration}"
-            '--config', $Configuration
-        )
-
         Log-Group "Configuring ${ProductName}..."
         Invoke-External cmake @CmakeArgs
 
         Log-Group "Building ${ProductName}..."
         Invoke-External cmake @CmakeBuildArgs
     }
-    Log-Group "Install ${ProductName}..."
-    Invoke-External cmake @CmakeInstallArgs
+
+    $InstallTrees = @(
+        @{ Component = 'plugin'; Prefix = "${ProjectRoot}/release/${Configuration}" }
+        @{ Component = 'plugin-legacy'; Prefix = "${ProjectRoot}/release/${Configuration}-obs30-32" }
+    )
+
+    foreach ( $InstallTree in $InstallTrees ) {
+        $CmakeInstallArgs = @()
+
+        if ( $VerbosePreference -eq 'Continue' ) {
+            $CmakeInstallArgs += ('--verbose')
+        }
+
+        $CmakeInstallArgs += @(
+            '--install', "build_${Target}"
+            '--component', $InstallTree.Component
+            '--prefix', $InstallTree.Prefix
+            '--config', $Configuration
+        )
+
+        if ( Test-Path -Path $InstallTree.Prefix ) {
+            Remove-Item -Path $InstallTree.Prefix -Recurse -Force
+        }
+
+        Log-Group "Install ${ProductName} ($($InstallTree.Component))..."
+        Invoke-External cmake @CmakeInstallArgs
+    }
 
     Pop-Location -Stack BuildTemp
     Log-Group
