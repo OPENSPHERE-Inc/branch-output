@@ -204,6 +204,7 @@ void BranchOutput::createAndStartRecordingOutput(obs_data_t *settings)
         recordingBytesStartCount++;
         recordingActive = true;
         recordingPending = false;
+        updateRunningOutputs();
         acquireInputShowing();
         obs_log(LOG_INFO, "%s: Starting recording output succeeded", qUtf8Printable(name));
     } else {
@@ -234,6 +235,8 @@ void BranchOutput::stopRecordingOutput(bool pending)
         recordingSettingsOverridden = false;
         addChapterToRecordingEnabled = false;
         splitRecordingEnabled = false;
+
+        updateRunningOutputs();
     }
 }
 
@@ -516,6 +519,7 @@ bool BranchOutput::createAndStartRecordingOutputChecked(obs_data_t *settings)
     if (!recordingPending) {
         createAndStartRecordingOutput(settings);
     } else {
+        updateRunningOutputs();
         obs_log(LOG_INFO, "%s: The recording output pending until source is uncollapsed", qUtf8Printable(name));
     }
 

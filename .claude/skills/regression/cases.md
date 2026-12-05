@@ -1,6 +1,6 @@
 # Regression cases
 
-Scope `all` runs on 32.2, 31.1, and 30.1.2; scope `latest` runs on 32.2 only. Issue numbers name the bug an item guards against. "Within 5 s" limits are pass criteria; a longer wait is a failure. The dock refreshes statuses every 2 s; judge a status after the next refresh.
+Scope `all` runs on 33.0, 32.2, 31.1, and 30.1.2; scope `latest` runs on 33.0 only. Issue numbers name the bug an item guards against. "Within 5 s" limits are pass criteria; a longer wait is a failure. The dock refreshes statuses every 2 s; judge a status after the next refresh.
 
 ## Fixture
 
@@ -47,7 +47,7 @@ Edge:
 
 ## R03 Recording — all
 
-Do: Streaming off, Stream Recording on, a file name format containing `%1` and `%2`. Record Matroska, then Hybrid MP4 (not on 30.1.2), then Hybrid MOV (32.2 only). Then turn "Use profile's recording path" on and record once more.
+Do: Streaming off, Stream Recording on, a file name format containing `%1` and `%2`. Record Matroska, then Hybrid MP4 (not on 30.1.2), then Hybrid MOV (32.2 and later). Then turn "Use profile's recording path" on and record once more.
 
 Pass:
 
@@ -59,11 +59,11 @@ Pass:
 Edge:
 
 - 31.1 and 30.1.2 lack Hybrid MOV's output type, and 30.1.2 also Hybrid MP4's: the properties list such a format grayed out and unselectable. Set `rec_format` to `hybrid_mov` through obs-websocket: no recording starts, the log has `Recording format 'hybrid_mov' requires output type 'mov_output', which this OBS does not provide` (repeated each second while the setting stays), and opening and closing the properties leaves `rec_format` at `hybrid_mov`. On 30.1.2, do the same with `hybrid_mp4` (`mp4_output`).
-- 32.2, Hybrid MOV with the filter's `audio_encoder` set to `ffmpeg_opus`: no recording starts, and the log has `Recording format 'hybrid_mov' does not support codec 'opus'`. With `ffmpeg_pcm_s16le` it records, and the file's audio carries the 1 kHz tone. Hybrid MP4 with `ffmpeg_opus` still records. Restore the AAC encoder afterwards.
+- 32.2 and later, Hybrid MOV with the filter's `audio_encoder` set to `ffmpeg_opus`: no recording starts, and the log has `Recording format 'hybrid_mov' does not support codec 'opus'`. With `ffmpeg_pcm_s16le` it records, and the file's audio carries the 1 kHz tone. Hybrid MP4 with `ffmpeg_opus` still records. Restore the AAC encoder afterwards.
 
 ## R04 Recording control — all
 
-Do: record Matroska with "Generate File Name without Space" on and a file name format containing spaces. First use "Split by Size" with a small size (for example 2 MB). Then use "Only split manually" and operate the dock: the row's Split / Pause / Unpause buttons and the Split All / Pause All / Unpause All buttons. On Hybrid MP4 (not 30.1.2) and Hybrid MOV (32.2 only), also split once and add a chapter from the dock.
+Do: record Matroska with "Generate File Name without Space" on and a file name format containing spaces. First use "Split by Size" with a small size (for example 2 MB). Then use "Only split manually" and operate the dock: the row's Split / Pause / Unpause buttons and the Split All / Pause All / Unpause All buttons. On Hybrid MP4 (not 30.1.2) and Hybrid MOV (32.2 and later), also split once and add a chapter from the dock.
 
 Pass:
 
@@ -84,7 +84,7 @@ Pass:
 - Each save writes one file per saved filter, about 10 s long and at most 11 s (a save keeps whole keyframe intervals, so it can exceed the maximum by one interval), with video and audio, and logs `Replay buffer saved`.
 - The saved file names expand `%1` and `%2` as in R03.
 
-Edge, 32.2 only: with OBS closed, set `RecFormat2=hybrid_mov` under `[SimpleOutput]` in the profile's `basic.ini`, and delete `recently.json` (R01). Add a new filter, turn Replay Buffer on, and Apply: the properties show Hybrid MOV as the recording format and MOV as the replay buffer format, and a save writes a `.mov` file with video and audio. Restore `RecFormat2` the same way afterwards.
+Edge, 32.2 and later: with OBS closed, set `RecFormat2=hybrid_mov` under `[SimpleOutput]` in the profile's `basic.ini`, and delete `recently.json` (R01). Add a new filter, turn Replay Buffer on, and Apply: the properties show Hybrid MOV as the recording format and MOV as the replay buffer format, and a save writes a `.mov` file with video and audio. Restore `RecFormat2` the same way afterwards.
 
 ## R06 Audio sources — latest
 
@@ -170,7 +170,7 @@ Pass:
 - Each key acts on its target only, and the dock checkboxes update immediately.
 - The "all" hotkeys also work with the dock closed.
 - While the replay buffer runs, including after its Enable key restarts it, Settings → Hotkeys has no heading with the filter's name holding a "Save Replay" entry (#218). OBS's own "Save Replay" for the profile's replay buffer is a different entry.
-- Add chapter acts only on Hybrid MP4 and Hybrid MOV recordings (on 32.2, press it on one recording of each); on 30.1.2 it is expected to do nothing.
+- Add chapter acts only on Hybrid MP4 and Hybrid MOV recordings (on 32.2 and later, press it on one recording of each); on 30.1.2 it is expected to do nothing.
 
 ## R14 Hotkey persistence — all
 
@@ -201,7 +201,7 @@ Do and Pass, with a filter on `Quad` and recording on:
 
 ## R17 File name override scripts, Lua — all
 
-Do: load `recording-filename-from-text.lua` and `replay-buffer-filename-from-text.lua` from `<root>/data/obs-plugins/osi-branch-output/scripts/`: with OBS closed, append `{"path": "{absolute path with forward slashes}", "settings": {}}` for each to `modules.scripts-tool` in `<root>/config/obs-studio/basic/scenes/BORegression.json`. In Tools → Scripts, set each script's text source to `Name` and its filter to the one on `Media`. Record with "Only split manually".
+Do: load `recording-filename-from-text.lua` and `replay-buffer-filename-from-text.lua` from `<plugin-data>/scripts/`: with OBS closed, append `{"path": "{absolute path with forward slashes}", "settings": {}}` for each to `modules.scripts-tool` in `<root>/config/obs-studio/basic/scenes/BORegression.json`. In Tools → Scripts, set each script's text source to `Name` and its filter to the one on `Media`. Record with "Only split manually".
 
 Pass:
 
@@ -367,7 +367,7 @@ Do and Pass:
 1. Script of the previous release: write `recording-filename-from-text.lua` of the release 1.0.13, the last whose scripts know only `get_filter_list`, to `<work>/scripts-1.0.13/` with `git show 1.0.13:data/scripts/recording-filename-from-text.lua` (`git fetch --tags` first when the tag is missing), and load it as R17's Do does. In Tools → Scripts, set its text source to `Name` and its filter to the one on `Media`.
    - Its filter list has the filter on `Media` and no `Program 1`.
    - The filter's recording splits to a file whose name starts with `M09`.
-2. Update: quit OBS. In `BORegression.json`, point that script's `path` at the bundled `recording-filename-from-text.lua`, keeping its `settings`, and also load `replay-buffer-filename-from-text.lua` as R17's Do does. Launch OBS.
+2. Update: quit OBS. In `BORegression.json`, point that script's `path` at the bundled `recording-filename-from-text.lua` in `<plugin-data>/scripts/`, keeping its `settings`, and also load `replay-buffer-filename-from-text.lua` as R17's Do does. Launch OBS.
    - The recording script shows `Name` and `Media / Branch Output`, the filter chosen in step 1. Its Branch Output list has `Media / Branch Output` and `[Program] Program 1`, and nothing else besides "(Select a Branch Output)".
    - The filter's newest recording file starts with `M09`.
    - Switch the profile to `BORegression2`, wait 5 s, and switch back: no `Recording filename format updated` line is logged, and the filter's newest recording file still starts with `M09`.
@@ -412,7 +412,7 @@ Do and Pass, with `Program 1` recording. Rename and remove Program Outputs only 
   - Press the Output column header, then press it again to reverse the order: the two rows swap places, and the selection follows the recording row. Press the Filter column header to return to the default order.
   - Select the replay buffer row: the selection moves to it. Left-click the empty area below the last row: no row is selected.
   - Left-clicking a row's own controls leaves the selection unchanged. Select the replay buffer row, then left-click the recording row's Reset button and its Source link (the dialog opens; close it with Cancel). Select the recording row, then turn the replay buffer row's checkbox off and on again: only the replay buffer stops and resumes. Do not left-click the eye icon here: it stops all of `Program 1`'s outputs.
-- Right-clicking `Program 1`'s rows opens a menu with "Open Settings", "Rename", and "Remove", on every column of the recording row: the eye icon, the Source link, the Output link, the Status cell, and the Reset button. For each column, select the replay buffer row, right-click, check the menu, close it by clicking the dock's title bar (Escape from computer use does not close it), and check that the selection has moved to the recording row alone. The right-click has no other effect (the eye icon keeps its state, and no folder opens). "Open Settings" opens its properties dialog; close it with Cancel. Afterwards turn Replay Buffer off through obs-websocket.
+- Right-clicking `Program 1`'s rows opens a menu with "Open Settings", "Rename", and "Remove", on every column of the recording row: the eye icon, the Source link, the Output link, the Status cell, and the Reset button. For each column, select the replay buffer row, right-click, check the menu, close it with Escape or by clicking the dock's title bar, and check that the selection has moved to the recording row alone. The right-click has no other effect (the eye icon keeps its state, and no folder opens). "Open Settings" opens its properties dialog; close it with Cancel. Afterwards turn Replay Buffer off through obs-websocket.
 - Rename: add a Program Output with "+" → "Program" and close its dialog with Cancel; it is `Program 2`. Choose "Rename" on its row: the dialog's field holds `Program 2`.
   - Enter `Program 1` and press OK: a warning says that another Program Output uses the name, the rename dialog reopens, and Cancel there leaves the name unchanged.
   - Clear the field and press OK: a warning asks for a name.

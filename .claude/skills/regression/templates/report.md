@@ -1,7 +1,7 @@
 # Branch Output {plugin_version} regression test
 
 - Work folder: {path of `<work>`}
-- Build: {commit or package path}, DLL SHA-256 {hash}
+- Build: {commit, or the path of the package for each version}, DLL SHA-256 {hash}
 - OBS: {version}: {asset name}, digest {verified / not published} (one line per version)
 - Machine: {OS, CPU, GPU, available hardware encoders}
 - Date: {YYYY-MM-DD}
@@ -12,10 +12,10 @@
 
 ## Results
 
-| ID | Case | 32.2 | 31.1 | 30.1.2 | Notes |
-|---|---|---|---|---|---|
-| R01 | Startup and new filter | {result} | {result} | {result} | {short note} |
-| M01 | Add and configure | {result} | {result} | {result} | {short note} |
+| ID | Case | 33.0 | 32.2 | 31.1 | 30.1.2 | Notes |
+|---|---|---|---|---|---|---|
+| R01 | Startup and new filter | {result} | {result} | {result} | {result} | {short note} |
+| M01 | Add and configure | {result} | {result} | {result} | {result} | {short note} |
 
 ## Failures
 

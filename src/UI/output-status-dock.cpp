@@ -46,6 +46,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <QToolTip>
 
 #include <algorithm>
+#include <cmath>
 
 #include "../branch-output.hpp"
 #include "output-status-dock.hpp"
@@ -57,6 +58,20 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 extern "C" {
 extern void obs_log(int log_level, const char *format, ...);
 }
+
+enum OutputTableColumn {
+    COLUMN_FILTER = 0,
+    COLUMN_SOURCE,
+    COLUMN_OUTPUT,
+    COLUMN_STATUS,
+    COLUMN_DROP_FRAMES,
+    COLUMN_SENT_DATA_SIZE,
+    COLUMN_BIT_RATE,
+    COLUMN_RESET,
+    COLUMN_COUNT,
+};
+
+static constexpr double NO_STAT_VALUE = -1.0;
 
 //--- OutputStatusTable class ---//
 
@@ -159,7 +174,7 @@ BranchOutputStatusDock::BranchOutputStatusDock(QWidget *parent)
     outputTable->setItemDelegate(rowDelegate);
     outputTable->viewport()->installEventFilter(this);
     connect(outputTable->verticalScrollBar(), &QScrollBar::valueChanged, this, [this]() { retargetHoveredRow(); });
-    outputTable->setColumnCount(8);
+    outputTable->setColumnCount(COLUMN_COUNT);
     outputTable->sortItems(sortingColumnIndex, sortingOrder);
 
     auto createHeaderItem = [](const QString &name, const QString &text, const QIcon &icon = QIcon()) {
@@ -168,16 +183,15 @@ BranchOutputStatusDock::BranchOutputStatusDock(QWidget *parent)
         return item;
     };
 
-    int col = 0;
-    outputTable->setHorizontalHeaderItem(col++, createHeaderItem("filterName", QTStr("FilterName")));
-    outputTable->setHorizontalHeaderItem(col++, createHeaderItem("sourceName", QTStr("SourceName")));
-    outputTable->setHorizontalHeaderItem(col++, createHeaderItem("output", QTStr("Output")));
-    outputTable->setHorizontalHeaderItem(col++, createHeaderItem("status", QTStr("Status")));
-    outputTable->setHorizontalHeaderItem(col++, createHeaderItem("dropFrames", QTStr("DropFrames")));
-    outputTable->setHorizontalHeaderItem(col++, createHeaderItem("sentDataSize", QTStr("SentDataSize")));
-    outputTable->setHorizontalHeaderItem(col++, createHeaderItem("bitRate", QTStr("BitRate")));
+    outputTable->setHorizontalHeaderItem(COLUMN_FILTER, createHeaderItem("filterName", QTStr("FilterName")));
+    outputTable->setHorizontalHeaderItem(COLUMN_SOURCE, createHeaderItem("sourceName", QTStr("SourceName")));
+    outputTable->setHorizontalHeaderItem(COLUMN_OUTPUT, createHeaderItem("output", QTStr("Output")));
+    outputTable->setHorizontalHeaderItem(COLUMN_STATUS, createHeaderItem("status", QTStr("Status")));
+    outputTable->setHorizontalHeaderItem(COLUMN_DROP_FRAMES, createHeaderItem("dropFrames", QTStr("DropFrames")));
+    outputTable->setHorizontalHeaderItem(COLUMN_SENT_DATA_SIZE, createHeaderItem("sentDataSize", QTStr("SentDataSize")));
+    outputTable->setHorizontalHeaderItem(COLUMN_BIT_RATE, createHeaderItem("bitRate", QTStr("BitRate")));
 
-    resetColumnIndex = col++;
+    resetColumnIndex = COLUMN_RESET;
     outputTable->setHorizontalHeaderItem(
         resetColumnIndex, createHeaderItem("resetAll", QTStr("ResetAll"), QIcon(":/branch-output/images/reset.svg"))
     );
@@ -473,6 +487,12 @@ void BranchOutputStatusDock::onOBSFrontendEvent(enum obs_frontend_event event, v
             Qt::QueuedConnection
         );
         break;
+    // LIST_CHANGED follows obs_reset_source_uuids() on a duplication and precedes CHANGED,
+    // which OBS delivers to the callbacks registered after the dock first.
+    case OBS_FRONTEND_EVENT_SCENE_COLLECTION_LIST_CHANGED:
+    case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED:
+        dock->refreshOutputUuids();
+        break;
     default:
         break;
     }
@@ -489,11 +509,25 @@ void BranchOutputStatusDock::addRow(
     applyDisableAllButtonEnabled();
 }
 
-void BranchOutputStatusDock::addOutput(BranchOutput *output)
+void BranchOutputStatusDock::queueAddOutput(obs_source_t *contextSource)
 {
-    // FIXME: `output` is a raw pointer queued from addCallback() / updateCallback() and may already
-    // be deleted, leaving no destroyed hook. Post an OBSWeakSource instead and resolve the output
-    // via obs_weak_source_get_source(), obs_obj_get_data() and BranchOutput::fromCallbackData().
+    OBSWeakSource weak = OBSGetWeakRef(contextSource);
+    QMetaObject::invokeMethod(
+        this, [this, weak]() { addOutput(weak); }, Qt::QueuedConnection
+    );
+}
+
+void BranchOutputStatusDock::addOutput(obs_weak_source_t *contextWeak)
+{
+    // The strong reference keeps info.destroy from running, so the output stays alive here.
+    OBSSourceAutoRelease contextSource = obs_weak_source_get_source(contextWeak);
+    if (!contextSource) {
+        return;
+    }
+    auto *output = BranchOutput::fromCallbackData(obs_obj_get_data(contextSource));
+    if (!output) {
+        return;
+    }
 
     // Ensure output removed
     removeOutput(output);
@@ -508,36 +542,72 @@ void BranchOutputStatusDock::addOutput(BranchOutput *output)
     // even when the queued removeOutput() from removeCallback() runs after the deferred delete.
     connect(output, &QObject::destroyed, this, &BranchOutputStatusDock::onOutputDestroyed, Qt::UniqueConnection);
 
-    OBSDataAutoRelease settings = output->getAppliedSettings();
-
-    auto groupIndex = 0;
-
-    // Recording row
-    if (output->isRecordingEnabled(settings)) {
-        addRow(output, 0, ROW_OUTPUT_RECORDING, groupIndex++);
-    }
-
-    // Replay buffer row
-    if (output->isReplayBufferEnabled(settings)) {
-        addRow(output, 0, ROW_OUTPUT_REPLAY_BUFFER, groupIndex++);
-    }
-
-    // Streaming rows
-    if (output->isStreamingGroupEnabled(settings)) {
-        for (size_t i = 0; i < MAX_SERVICES; i++) {
-            if (output->isStreamingEnabled(settings, i)) {
-                addRow(output, i, ROW_OUTPUT_STREAMING, groupIndex++);
-            }
-        }
-    }
-
-    if (groupIndex == 0) {
-        // Add disabled row
-        addRow(output, 0, ROW_OUTPUT_NONE, groupIndex++);
+    size_t groupIndex = 0;
+    for (const auto &key : listRowKeys(output)) {
+        addRow(output, key.streamingIndex, key.outputType, groupIndex++);
     }
 
     sort();
     publishOutputListSnapshot();
+}
+
+QList<OutputRowKey> BranchOutputStatusDock::listRowKeys(BranchOutput *output)
+{
+    OBSDataAutoRelease settings = output->getAppliedSettings();
+    auto listed = output->listedOutputTypes(settings);
+
+    QList<OutputRowKey> keys;
+    if (listed.recording) {
+        keys.push_back({ROW_OUTPUT_RECORDING, 0});
+    }
+    if (listed.replayBuffer) {
+        keys.push_back({ROW_OUTPUT_REPLAY_BUFFER, 0});
+    }
+    for (size_t i = 0; i < MAX_SERVICES; i++) {
+        if (listed.streaming[i]) {
+            keys.push_back({ROW_OUTPUT_STREAMING, i});
+        }
+    }
+    if (keys.isEmpty()) {
+        keys.push_back({ROW_OUTPUT_NONE, 0});
+    }
+    return keys;
+}
+
+void BranchOutputStatusDock::syncOutputRows(obs_weak_source_t *contextWeak)
+{
+    OBSSourceAutoRelease contextSource = obs_weak_source_get_source(contextWeak);
+    if (!contextSource) {
+        return;
+    }
+    auto *output = BranchOutput::fromCallbackData(obs_obj_get_data(contextSource));
+    if (!output) {
+        return;
+    }
+
+    QList<OutputTableRow *> rows;
+    foreach (auto row, outputTableRows) {
+        if (row->branchOutput == output) {
+            rows.push_back(row);
+        }
+    }
+    if (rows.isEmpty()) {
+        return;
+    }
+
+    std::sort(rows.begin(), rows.end(), [](const OutputTableRow *a, const OutputTableRow *b) {
+        return a->groupIndex < b->groupIndex;
+    });
+    QList<OutputRowKey> currentKeys;
+    for (const auto row : rows) {
+        currentKeys.push_back({row->outputType, row->streamingIndex});
+    }
+
+    if (currentKeys == listRowKeys(output)) {
+        return;
+    }
+
+    addOutput(contextWeak);
 }
 
 void BranchOutputStatusDock::removeOutput(BranchOutput *output)
@@ -547,10 +617,11 @@ void BranchOutputStatusDock::removeOutput(BranchOutput *output)
     // (sort() / publishOutputListSnapshot()) may dereference any row->branchOutput.
     foreach (auto row, outputTableRows) {
         if (row->branchOutput == output) {
-            // FIXME: removeRow() deletes the QTableWidgetItems at once while the cells only get
-            // deleteLater(), so an already posted rename metacall can write a freed item. Take the
-            // items over with takeItem() and let OutputTableRow own them.
-            outputTable->removeRow(outputTable->row(row->filterCell->item()));
+            // removeRow() frees the items at once but defers the cells, which queued calls still
+            // reach, so the cells take over their items first.
+            auto rowIndex = outputTable->row(row->filterCell->item());
+            row->detachFromTable();
+            outputTable->removeRow(rowIndex);
             outputTableRows.removeOne(row);
             row->deleteLater();
         }
@@ -595,6 +666,25 @@ void BranchOutputStatusDock::updateOutputToggles(BranchOutput *output)
             row->updateOutputToggle();
         }
     }
+}
+
+// OBS 30.1 / 30.2 duplicate a scene collection by reassigning the UUIDs of the live sources
+// (obs_reset_source_uuids()) without recreating them.
+void BranchOutputStatusDock::refreshOutputUuids()
+{
+    int changedRows = 0;
+    foreach (auto row, outputTableRows) {
+        if (row->refreshUuids()) {
+            changedRows++;
+        }
+    }
+
+    if (changedRows == 0) {
+        return;
+    }
+
+    obs_log(LOG_INFO, "Refreshed UUIDs of %d dock rows after scene collection change", changedRows);
+    publishOutputListSnapshot();
 }
 
 void BranchOutputStatusDock::onOutputUserEnabledChanged()
@@ -800,6 +890,54 @@ void BranchOutputStatusDock::resetStatsAll()
     }
 }
 
+static int compareText(const QString &a, const QString &b)
+{
+    const int result = QString::compare(a, b);
+    return (result > 0) - (result < 0);
+}
+
+static int compareNumber(double a, double b)
+{
+    return (a > b) - (a < b);
+}
+
+int BranchOutputStatusDock::compareRows(const OutputTableRow *a, const OutputTableRow *b) const
+{
+    auto compareColumn = [a, b](int column) {
+        auto itemA = a->cellItem(column);
+        auto itemB = b->cellItem(column);
+        if (!itemA || !itemB) {
+            return 0;
+        }
+        const QVariant valueA = itemA->value();
+        const QVariant valueB = itemB->value();
+        if (valueA.typeId() == QMetaType::Double && valueB.typeId() == QMetaType::Double) {
+            return compareNumber(valueA.toDouble(), valueB.toDouble());
+        }
+        return compareText(valueA.toString(), valueB.toString());
+    };
+
+    int result = compareColumn(sortingColumnIndex);
+    if (result == 0 && sortingColumnIndex != COLUMN_SOURCE) {
+        result = compareColumn(COLUMN_SOURCE);
+    }
+    if (result == 0 && sortingColumnIndex != COLUMN_FILTER) {
+        result = compareColumn(COLUMN_FILTER);
+    }
+    if (result == 0) {
+        result = compareText(a->info.outputUuid, b->info.outputUuid);
+    }
+    if (result != 0) {
+        return (sortingOrder == Qt::DescendingOrder) ? -result : result;
+    }
+
+    if (sortingColumnIndex == COLUMN_OUTPUT) {
+        return 0;
+    }
+    // Ascending in either sort order, so that the rows of one output keep the same order
+    return a->outputOrder() - b->outputOrder();
+}
+
 void BranchOutputStatusDock::sort()
 {
     if (!outputTable) {
@@ -820,12 +958,20 @@ void BranchOutputStatusDock::sort()
         sortingColumnIndex = 0;
     }
 
-    // sortItems() emits layoutChanged even when no row moves.
-    if (outputTable->isSorted(sortingColumnIndex, sortingOrder)) {
-        header->setSortIndicator(sortingColumnIndex, sortingOrder);
-    } else {
-        outputTable->sortItems(sortingColumnIndex, sortingOrder);
+    auto orderedRows = outputTableRows;
+    std::stable_sort(orderedRows.begin(), orderedRows.end(), [this](const OutputTableRow *a, const OutputTableRow *b) {
+        return compareRows(a, b) < 0;
+    });
+    for (qsizetype i = 0; i < orderedRows.size(); i++) {
+        orderedRows[i]->setSortRank((int)i);
     }
+
+    // The items compare by sort rank, so an ascending sort of any column puts the rows in rank order.
+    // sortItems() emits layoutChanged even when no row moves.
+    if (!outputTable->isSorted(COLUMN_FILTER, Qt::AscendingOrder)) {
+        outputTable->sortItems(COLUMN_FILTER, Qt::AscendingOrder);
+    }
+    header->setSortIndicator(sortingColumnIndex, sortingOrder);
 
     retargetHoveredRow();
 
@@ -1389,26 +1535,26 @@ OutputTableRow::OutputTableRow(
         }
     });
 
-    droppedFrames = new LabelCell(rowId, "", parent);
-    megabytesSent = new LabelCell(rowId, "", parent);
-    bitrate = new LabelCell(rowId, "", parent);
+    droppedFrames = new LabelCell(rowId, parent);
+    megabytesSent = new LabelCell(rowId, parent);
+    bitrate = new LabelCell(rowId, parent);
+    clearStats();
 
-    auto col = 0;
     parent->outputTable->setRowCount(row + 1);
-    parent->outputTable->setItem(row, col, filterCell->item());
-    parent->outputTable->setCellWidget(row, col++, filterCell);
-    parent->outputTable->setItem(row, col, parentCell->item());
-    parent->outputTable->setCellWidget(row, col++, parentCell);
-    parent->outputTable->setItem(row, col, outputName->item());
-    parent->outputTable->setCellWidget(row, col++, outputName);
-    parent->outputTable->setItem(row, col, status->item());
-    parent->outputTable->setCellWidget(row, col++, status);
-    parent->outputTable->setItem(row, col, droppedFrames->item());
-    parent->outputTable->setCellWidget(row, col++, droppedFrames);
-    parent->outputTable->setItem(row, col, megabytesSent->item());
-    parent->outputTable->setCellWidget(row, col++, megabytesSent);
-    parent->outputTable->setItem(row, col, bitrate->item());
-    parent->outputTable->setCellWidget(row, col++, bitrate);
+    parent->outputTable->setItem(row, COLUMN_FILTER, filterCell->item());
+    parent->outputTable->setCellWidget(row, COLUMN_FILTER, filterCell);
+    parent->outputTable->setItem(row, COLUMN_SOURCE, parentCell->item());
+    parent->outputTable->setCellWidget(row, COLUMN_SOURCE, parentCell);
+    parent->outputTable->setItem(row, COLUMN_OUTPUT, outputName->item());
+    parent->outputTable->setCellWidget(row, COLUMN_OUTPUT, outputName);
+    parent->outputTable->setItem(row, COLUMN_STATUS, status->item());
+    parent->outputTable->setCellWidget(row, COLUMN_STATUS, status);
+    parent->outputTable->setItem(row, COLUMN_DROP_FRAMES, droppedFrames->item());
+    parent->outputTable->setCellWidget(row, COLUMN_DROP_FRAMES, droppedFrames);
+    parent->outputTable->setItem(row, COLUMN_SENT_DATA_SIZE, megabytesSent->item());
+    parent->outputTable->setCellWidget(row, COLUMN_SENT_DATA_SIZE, megabytesSent);
+    parent->outputTable->setItem(row, COLUMN_BIT_RATE, bitrate->item());
+    parent->outputTable->setCellWidget(row, COLUMN_BIT_RATE, bitrate);
 
     parent->outputTable->setRowHeight(row, 32);
 
@@ -1424,7 +1570,7 @@ OutputTableRow::OutputTableRow(
     connect(resetButton, &QToolButton::clicked, this, [this]() { reset(); });
 
     buttonsContainerLayout->addWidget(resetButton, 0, Qt::AlignCenter);
-    parent->outputTable->setCellWidget(row, col, buttonsContainer);
+    parent->outputTable->setCellWidget(row, COLUMN_RESET, buttonsContainer);
 
     // Setup status buttons
     connect(status, &StatusCell::splitRecordingButtonClicked, this, [this]() { splitRecording(); });
@@ -1643,9 +1789,7 @@ void OutputTableRow::update()
         status->setUnpauseRecordingButtonShow(false);
         status->setAddChapterToRecordingButtonShow(false);
         status->setSaveReplayBufferButtonShow(false);
-        droppedFrames->setTextValue("");
-        megabytesSent->setTextValue("");
-        bitrate->setTextValue("");
+        clearStats();
         return;
     }
 
@@ -1685,29 +1829,39 @@ void OutputTableRow::update()
         first_bytes = 0;
     }
 
-    long double num = (long double)(totalBytes - first_bytes) / (1024.0l * 1024.0l);
+    // The sort values are rounded to the displayed precision so that rows showing the same text tie
+    const uint64_t sentBytes = totalBytes - first_bytes;
+    long double unitBytes = 1024.0l * 1024.0l;
+    long double num = (long double)sentBytes / unitBytes;
     const char *unit = "MiB";
     if (num > 1024) {
         num /= 1024;
+        unitBytes *= 1024.0l;
         unit = "GiB";
     }
-    megabytesSent->setTextValue(
-        outputType != ROW_OUTPUT_NONE && outputType != ROW_OUTPUT_REPLAY_BUFFER
-            ? QString("%1 %2").arg((double)num, 0, 'f', 1).arg(unit)
-            : ""
-    );
+    if (outputType != ROW_OUTPUT_NONE && outputType != ROW_OUTPUT_REPLAY_BUFFER) {
+        const long double shownSize = std::round(num * 10.0l) / 10.0l;
+        const QString sentSizeStr = QString("%1 %2").arg((double)shownSize, 0, 'f', 1).arg(unit);
+        megabytesSent->setTextValue(sentSizeStr, (double)(shownSize * unitBytes));
+    } else {
+        megabytesSent->setTextValue("", NO_STAT_VALUE);
+    }
 
     num = kbps;
+    long double unitKbps = 1.0l;
     unit = "kb/s";
     if (num >= 10'000) {
         num /= 1000;
+        unitKbps = 1000.0l;
         unit = "Mb/s";
     }
-    bitrate->setTextValue(
-        outputType != ROW_OUTPUT_NONE && outputType != ROW_OUTPUT_REPLAY_BUFFER
-            ? QString("%1 %2").arg((double)num, 0, 'f', 0).arg(unit)
-            : ""
-    );
+    if (outputType != ROW_OUTPUT_NONE && outputType != ROW_OUTPUT_REPLAY_BUFFER) {
+        const long double shownRate = std::round(num);
+        const QString bitrateStr = QString("%1 %2").arg((double)shownRate, 0, 'f', 0).arg(unit);
+        bitrate->setTextValue(bitrateStr, (double)(shownRate * unitKbps));
+    } else {
+        bitrate->setTextValue("", NO_STAT_VALUE);
+    }
 
     // Calculate statistics
     int total = output ? obs_output_get_total_frames(output) : 0;
@@ -1722,11 +1876,16 @@ void OutputTableRow::update()
     dropped -= first_dropped;
 
     num = total ? (long double)dropped / (long double)total * 100.0l : 0.0l;
+    const long double shownDropRate = std::round(num * 10.0l) / 10.0l;
 
     QString dropFramesStr =
         QString("%1 / %2 (%3%)")
-            .arg(QString::number(dropped), QString::number(total), QString::number((double)num, 'f', 1));
-    droppedFrames->setTextValue(outputType != ROW_OUTPUT_NONE ? dropFramesStr : "");
+            .arg(QString::number(dropped), QString::number(total), QString::number((double)shownDropRate, 'f', 1));
+    if (outputType != ROW_OUTPUT_NONE) {
+        droppedFrames->setTextValue(dropFramesStr, (double)shownDropRate);
+    } else {
+        droppedFrames->setTextValue("", NO_STAT_VALUE);
+    }
 
     if (num > 5.0l) {
         setThemeID(droppedFrames, "error", "text-danger");
@@ -1745,9 +1904,7 @@ void OutputTableRow::reset()
     // The strong ref defers the context source's destroy (stopOutput()) past the output access below
     OBSSourceAutoRelease contextSource = obs_weak_source_get_source(contextWeak);
     if (!contextSource) {
-        droppedFrames->setTextValue("");
-        megabytesSent->setTextValue("");
-        bitrate->setTextValue("");
+        clearStats();
         return;
     }
 
@@ -1782,9 +1939,7 @@ void OutputTableRow::reset()
     }
 
     if (!output) {
-        droppedFrames->setTextValue("");
-        megabytesSent->setTextValue("");
-        bitrate->setTextValue("");
+        clearStats();
         return;
     }
 
@@ -1793,14 +1948,21 @@ void OutputTableRow::reset()
     first_total = obs_output_get_total_frames(output);
     first_dropped = obs_output_get_frames_dropped(output);
     first_bytes = obs_output_get_total_bytes(output);
-    droppedFrames->setTextValue(QString("0 / 0 (0)"));
+    droppedFrames->setTextValue(QString("0 / 0 (0)"), 0.0);
     if (outputType != ROW_OUTPUT_REPLAY_BUFFER) {
-        megabytesSent->setTextValue(QString("0 MiB"));
-        bitrate->setTextValue(QString("0 kb/s"));
+        megabytesSent->setTextValue(QString("0 MiB"), 0.0);
+        bitrate->setTextValue(QString("0 kb/s"), 0.0);
     } else {
-        megabytesSent->setTextValue("");
-        bitrate->setTextValue("");
+        megabytesSent->setTextValue("", NO_STAT_VALUE);
+        bitrate->setTextValue("", NO_STAT_VALUE);
     }
+}
+
+void OutputTableRow::clearStats()
+{
+    droppedFrames->setTextValue("", NO_STAT_VALUE);
+    megabytesSent->setTextValue("", NO_STAT_VALUE);
+    bitrate->setTextValue("", NO_STAT_VALUE);
 }
 
 void OutputTableRow::splitRecording()
@@ -1850,6 +2012,42 @@ void OutputTableRow::openSettings()
     branchOutput->openSettings();
 }
 
+bool OutputTableRow::refreshUuids()
+{
+    // The strong ref defers the context source's destroy past the reads below
+    OBSSourceAutoRelease contextSource = obs_weak_source_get_source(contextWeak);
+    if (!contextSource) {
+        return false;
+    }
+
+    auto sourceUuid = branchOutput->getInputUuid();
+    auto outputUuid = QString(obs_source_get_uuid(contextSource));
+    if (sourceUuid == info.sourceUuid && outputUuid == info.outputUuid) {
+        return false;
+    }
+
+    info.sourceUuid = sourceUuid;
+    info.outputUuid = outputUuid;
+    return true;
+}
+
+void OutputTableRow::detachFromTable()
+{
+    filterCell->takeItemFromTable();
+    parentCell->takeItemFromTable();
+    outputName->takeItemFromTable();
+    status->takeItemFromTable();
+    droppedFrames->takeItemFromTable();
+    megabytesSent->takeItemFromTable();
+    bitrate->takeItemFromTable();
+
+    // Queued calls can still reach the cells, and their signals must not run the removed row's code
+    disconnect(filterCell, nullptr, this, nullptr);
+    disconnect(parentCell, nullptr, this, nullptr);
+    disconnect(outputName, nullptr, this, nullptr);
+    disconnect(status, nullptr, this, nullptr);
+}
+
 void OutputTableRow::updateRowId()
 {
     auto rowId = QString("%1_%2_%3")
@@ -1866,6 +2064,53 @@ void OutputTableRow::updateRowId()
     bitrate->item()->setRowId(rowId);
 }
 
+OutputTableCellItem *OutputTableRow::cellItem(int column) const
+{
+    switch (column) {
+    case COLUMN_FILTER:
+        return filterCell->item();
+    case COLUMN_SOURCE:
+        return parentCell->item();
+    case COLUMN_OUTPUT:
+        return outputName->item();
+    case COLUMN_STATUS:
+        return status->item();
+    case COLUMN_DROP_FRAMES:
+        return droppedFrames->item();
+    case COLUMN_SENT_DATA_SIZE:
+        return megabytesSent->item();
+    case COLUMN_BIT_RATE:
+        return bitrate->item();
+    default:
+        return nullptr;
+    }
+}
+
+int OutputTableRow::outputOrder() const
+{
+    switch (outputType) {
+    case ROW_OUTPUT_STREAMING:
+        return (int)streamingIndex;
+    case ROW_OUTPUT_RECORDING:
+        return MAX_SERVICES;
+    case ROW_OUTPUT_REPLAY_BUFFER:
+        return MAX_SERVICES + 1;
+    default:
+        return MAX_SERVICES + 2;
+    }
+}
+
+void OutputTableRow::setSortRank(int rank)
+{
+    filterCell->item()->setSortRank(rank);
+    parentCell->item()->setSortRank(rank);
+    outputName->item()->setSortRank(rank);
+    status->item()->setSortRank(rank);
+    droppedFrames->item()->setSortRank(rank);
+    megabytesSent->item()->setSortRank(rank);
+    bitrate->item()->setSortRank(rank);
+}
+
 //--- OutputTableCellItem class ---//
 
 OutputTableCellItem::OutputTableCellItem(const QString &rowId, const QVariant &value) : QTableWidgetItem()
@@ -1876,9 +2121,19 @@ OutputTableCellItem::OutputTableCellItem(const QString &rowId, const QVariant &v
 
 bool OutputTableCellItem::operator<(const QTableWidgetItem &other) const
 {
-    auto value1 = data(ItemRole::ValueRole);
-    auto value2 = other.data(ItemRole::ValueRole);
-    return QVariant::compare(value1, value2) == QPartialOrdering::Less;
+    return data(ItemRole::SortRankRole).toInt() < other.data(ItemRole::SortRankRole).toInt();
+}
+
+static void takeCellItemFromTable(OutputTableCellItem *item, std::unique_ptr<OutputTableCellItem> &ownedItem)
+{
+    if (ownedItem) {
+        return;
+    }
+
+    if (auto table = item->tableWidget()) {
+        table->takeItem(item->row(), item->column());
+    }
+    ownedItem.reset(item);
 }
 
 //--- LabelCell class ---//
@@ -1901,11 +2156,17 @@ void LabelCell::setTextValue(const QString &textValue)
     setValue(textValue);
 }
 
+void LabelCell::takeItemFromTable()
+{
+    takeCellItemFromTable(_item, ownedItem);
+}
+
 //--- FilterCell class ---//
 
 FilterCell::FilterCell(const QString &rowId, const QString &textValue, obs_source_t *source, QWidget *parent)
     : QWidget(parent),
-      _item(new OutputTableCellItem(rowId, ""))
+      _item(new OutputTableCellItem(rowId, "")),
+      weakSource(obs_source_get_weak_source(source))
 {
     setMinimumHeight(27);
 
@@ -1916,10 +2177,11 @@ FilterCell::FilterCell(const QString &rowId, const QString &textValue, obs_sourc
     visibilityCheckbox->setChecked(obs_source_enabled(source));
     visibilityCheckbox->setCursor(Qt::PointingHandCursor);
 
-    // FIXME: the captured `source` is a raw pointer that libobs may release before the row is removed.
-    // Hold an OBSWeakSource and resolve it before use, as OutputCell does.
-    connect(visibilityCheckbox, &QCheckBox::clicked, this, [source](bool visible) {
-        obs_source_set_enabled(source, visible);
+    connect(visibilityCheckbox, &QCheckBox::clicked, this, [this](bool visible) {
+        OBSSourceAutoRelease contextSource = obs_weak_source_get_source(weakSource);
+        if (contextSource) {
+            obs_source_set_enabled(contextSource, visible);
+        }
     });
 
     name = new QLabel(this);
@@ -1951,6 +2213,11 @@ void FilterCell::setTextValue(const QString &textValue)
     name->setText(textValue);
     _item->setData(Qt::UserRole, textValue);
     emit renamed(textValue);
+}
+
+void FilterCell::takeItemFromTable()
+{
+    takeCellItemFromTable(_item, ownedItem);
 }
 
 void FilterCell::onFilterRenamed(void *data, calldata_t *cd)
@@ -2014,8 +2281,6 @@ OutputCell::OutputCell(
     QWidget *parent
 )
     : QWidget(parent),
-      // _item ownership is transferred to QTableWidget via setItem(); QTableWidget
-      // deletes it when the table is destroyed. Do not delete _item in ~OutputCell().
       _item(new OutputTableCellItem(rowId, "")),
       outputType(_outputType),
       weakSource(obs_source_get_weak_source(_source))
@@ -2066,6 +2331,11 @@ void OutputCell::setTextValue(const QString &value)
         name->setText(value);
     }
     _item->setData(Qt::UserRole, value);
+}
+
+void OutputCell::takeItemFromTable()
+{
+    takeCellItemFromTable(_item, ownedItem);
 }
 
 void OutputCell::setChecked(bool checked)
@@ -2241,8 +2511,14 @@ void StatusCell::setTextValue(const QString &textValue)
     _item->setData(Qt::UserRole, textValue);
 }
 
+void StatusCell::takeItemFromTable()
+{
+    takeCellItemFromTable(_item, ownedItem);
+}
+
 // Snapshot reflects the last state seen by the UI thread; it may lag live OBS
-// state until the next rename signal or add/remove event is processed.
+// state until the next rename signal, add/remove event, or UUID refresh on a
+// scene collection change is processed.
 // Built from the rows' own copies only: this runs from removeOutput(), where the
 // output QObject and its obs_source_t may already be freed, so it must not
 // dereference row->branchOutput or call libobs.
@@ -2256,7 +2532,7 @@ QList<BranchOutputInfo> BranchOutputStatusDock::buildOutputListSnapshot() const
             continue;
         }
 
-        // Row was created after the filter had already left its parent
+        // The filter had no parent when the row was created or its UUIDs were last refreshed
         if (row->info.isFilter && row->info.sourceUuid.isEmpty()) {
             continue;
         }

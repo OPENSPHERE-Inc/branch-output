@@ -431,7 +431,27 @@ end
 - Python スクリプトを使用する場合、OBS の **Tools → Scripts** で Python Settings の設定が必要です。
 - Lua スクリプトは追加設定不要です。
 
-インストールパス: Windows では OBS インストールパスの `data\obs-plugins\osi-branch-output\scripts\`、macOS / Linux では標準の OBS プラグインデータディレクトリ。
+インストールパス:
+
+- Windows:
+  - OBS 33 以降向けのパッケージ:
+    `C:\ProgramData\obs-studio\plugins\osi-branch-output\data\scripts\`。
+    - ポータブル版 OBS では、OBS フォルダーの `plugins\osi-branch-output\data\scripts\`。
+  - OBS 30.1〜32.x 向けのパッケージ（ファイル名に `-obs30-32` を含む）:
+    OBS のインストールフォルダー、またはポータブル版 OBS のフォルダーの
+    `data\obs-plugins\osi-branch-output\scripts\`。
+  - もう一方のパッケージに切り替えると、スクリプトの場所が変わります。
+    - 1.1.1 以前は OBS 30.1〜32.x 向けのパッケージと同じ場所なので、1.1.1 以前から
+      OBS 33 以降向けのパッケージへの更新も該当します。
+    - Tools → Scripts はスクリプトを追加したときのパスをシーンコレクションごとに保持するので、
+      以前のファイルが削除されると、そこから追加したスクリプトは動かなくなり、
+      エラーは Script Log と OBS のログにだけ表示されます。
+    - ファイルがなくなると Tools → Scripts でスクリプトの設定を表示できなくなるので、
+      以前のインストールのアンインストール、インストーラーの実行、または以前のファイルの削除の前に、
+      スクリプトを使う各シーンコレクションで設定を控えてください。
+    - インストール後、それらの各シーンコレクションでスクリプトを削除し、
+      新しい場所から追加し直して設定し直してください。
+- macOS / Linux: 標準の OBS プラグインデータディレクトリ。
 
 #### 共通のセットアップ
 

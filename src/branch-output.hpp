@@ -104,6 +104,13 @@ protected:
         OBSSignal outputStopSignal;
     };
 
+    struct OutputTypes {
+        bool recording = false;
+        bool replayBuffer = false;
+        bool streaming[MAX_SERVICES] = {};
+        bool anyStreaming() const;
+    };
+
     // Copy of the settings as they were last applied: the settings passed to the constructor
     // (after migration) or to the most recent updateCallback(). A published copy is never
     // modified and replace() always publishes a new object, so two get() results with the same
@@ -149,6 +156,9 @@ protected:
 
     // Filter source (Do not use OBSSourceAutoRelease)
     obs_source_t *contextSource;
+    // Weak reference to contextSource, taken at construction. In info.destroy libobs may have freed
+    // the source's own weak reference, so the stop paths must not call obs_source_get_weak_source().
+    OBSWeakSourceAutoRelease contextWeak;
 
     // User choosed encoder
     OBSEncoderAutoRelease videoEncoder;
@@ -198,6 +208,10 @@ protected:
     pthread_mutex_t outputMutex; // Recursive mutex — safe to re-lock from same thread
     BranchOutputStreamingContext streamings[MAX_SERVICES];
 
+    // One bit per output type: recordingActive || recordingPending, replayBufferActive and
+    // streamings[i].active. Written by updateRunningOutputs() under outputMutex, read without a lock.
+    std::atomic<uint32_t> runningOutputs{0};
+
     // Hotkey context
     obs_hotkey_pair_id toggleEnableHotkeyPairId;
     obs_hotkey_id splitRecordingHotkeyId;
@@ -218,6 +232,8 @@ protected:
     // parent's saved hotkey data on registration, and that data lags behind these entries until
     // the parent is saved.
     QSet<QString> hotkeyCacheOwnedNames;
+    // The source UUID that the keys of hotkeyBindingsCache and the hotkey names end with.
+    QString hotkeyCacheUuid;
     // Set when the settings carried no HOTKEY_BINDINGS_KEY: the first sync registers every group
     // once so that bindings still held by the scene collection are harvested into the cache.
     bool hotkeyHarvestPending;
@@ -250,6 +266,16 @@ protected:
     void restartOutput(int interlockType);
     void stopOutputGracefully();
 
+    // The status dock rows and the hotkey groups follow listedOutputTypes(): the output types enabled
+    // in settings and the ones still running. None of these takes a lock.
+    OutputTypes enabledOutputTypes(obs_data_t *settings);
+    OutputTypes runningOutputTypes() const;
+    OutputTypes listedOutputTypes(obs_data_t *settings);
+    // Caller must hold outputMutex, and calls this after writing a running flag. Calls no hotkey API.
+    void updateRunningOutputs();
+    // UI thread, no plugin lock held.
+    static void onRunningOutputsChanged(obs_weak_source_t *weak);
+
     // Input: what the outputs are built from
     virtual bool validateInput() = 0;
     virtual bool isInputAvailable() const = 0;
@@ -272,7 +298,10 @@ protected:
     virtual bool hasFilterPipeline() const = 0;
 
     // Hotkey synchronization. After construction, every libobs hotkey call and every access to
-    // hotkeyBindingsCache happens inside an obs_hotkey_update_atomic() callback.
+    // hotkeyBindingsCache, hotkeyCacheOwnedNames and hotkeyCacheUuid happens inside an
+    // obs_hotkey_update_atomic() callback, which first calls rekeyHotkeyBindingsCache() when it
+    // builds hotkey names or touches the cache.
+    // A null settings reads the applied snapshot inside the sync pass.
     void syncHotkeys(obs_data_t *settings);
     virtual bool canRegisterHotkeys() = 0;
     void unregisterAllHotkeys();
@@ -288,6 +317,7 @@ protected:
     void syncReplayBufferHotkeys(bool desired);
     void captureRegisteredHotkeyBindings();
     void pruneHotkeyBindingsCache();
+    void rekeyHotkeyBindingsCache();
     virtual bool beginHotkeyRegistration() = 0;
     virtual void endHotkeyRegistration() = 0;
     virtual obs_hotkey_id registerHotkey(const QString &fullName, const QString &description, obs_hotkey_func func) = 0;
@@ -340,6 +370,7 @@ protected:
     bool reconnectAttemptingTimedOut(size_t index = 0);
     bool reconnectStallDetected(size_t index = 0);
     bool someStreamingsStarting();
+    bool someStreamingsAwaitingReconnectTimeout();
     int countEnabledStreamings(obs_data_t *settings);
     int countAliveStreamings();
     int countActiveStreamings();
