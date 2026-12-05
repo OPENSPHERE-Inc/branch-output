@@ -87,6 +87,10 @@ On Windows, download the package that matches your OBS Studio version:
     folder of the previous installation, or else to the OBS install folder.
   - zip: extract it into the OBS install folder, such as `C:\Program Files\obs-studio\`, or into
     the portable OBS folder.
+- Portable OBS 33 or later, or several OBS installations: use the zip.
+  - Portable OBS does not load plugins from `C:\ProgramData\obs-studio\plugins\`.
+  - Both installers manage one installation per machine, so installing into another folder
+    uninstalls the previous installation.
 
 # User manual
 
