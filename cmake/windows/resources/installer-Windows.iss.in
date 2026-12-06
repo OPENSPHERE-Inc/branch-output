@@ -2,6 +2,10 @@
 #define MyAppVersion "@CMAKE_PROJECT_VERSION@"
 #define MyAppPublisher "@PLUGIN_AUTHOR@"
 #define MyAppURL "@PLUGIN_WEBSITE@"
+#define ProgramDataPluginDir "{commonappdata}\obs-studio\plugins\" + MyAppName
+
+; Define Legacy (ISCC /DLegacy) to build the installer of the package for OBS Studio 30.1 to 32.x,
+; which installs into the OBS Studio folder. Otherwise the installer is for OBS Studio 33 or later.
 
 [Setup]
 ; NOTE: The value of AppId uniquely identifies this application.
@@ -14,9 +18,20 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
+#ifdef Legacy
 DefaultDirName={code:GetDirName}
+DisableDirPage=no
+AppendDefaultDirName=no
+OutputBaseFilename={#MyAppName}-{#MyAppVersion}-windows-x64-obs30-32-Installer
+#else
+DefaultDirName={#ProgramDataPluginDir}
+DisableDirPage=yes
+OutputBaseFilename={#MyAppName}-{#MyAppVersion}-windows-x64-Installer
+#endif
+; Both packages share AppId, so the previous installation may be in the other package's folder.
+UsePreviousAppDir=no
+AlwaysShowDirOnReadyPage=yes
 DefaultGroupName={#MyAppName}
-OutputBaseFilename={#MyAppName}-{#MyAppVersion}-Windows-Installer
 Compression=lzma
 SolidCompression=yes
 DirExistsWarning=no
@@ -26,7 +41,12 @@ SignTool=default
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Files]
-Source: "..\release\Package\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; The cleanup runs in BeforeInstall: Setup closes the applications after CurStepChanged(ssInstall).
+#ifdef Legacy
+Source: "..\release\Package-obs30-32\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; BeforeInstall: CleanUpBeforeCopyingFiles
+#else
+Source: "..\release\Package\{#MyAppName}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; BeforeInstall: CleanUpBeforeCopyingFiles
+#endif
 Source: "..\LICENSE"; Flags: dontcopy
 ; NOTE: Don't use "Flags: ignoreversion" on any shared system files
 
@@ -35,6 +55,471 @@ Name: "{group}\{cm:ProgramOnTheWeb,{#MyAppName}}"; Filename: "{#MyAppURL}"
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
 
 [Code]
+const
+  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{@UUID_APP@}_is1';
+  FirstPluginsFolderObsMajor = 33;
+  InstalledAppsUri = 'ms-settings:appsfeatures';
+  InstalledAppsName = 'Installed apps in Windows Settings (Apps & features on Windows 10)';
+  ParagraphBreak = #13#10#13#10;
+
+var
+  CleanedUp: Boolean;
+  PreviousInstallationNotified: Boolean;
+#ifdef Legacy
+  ExitingSetup: Boolean;
+#endif
+  // Recorded by the cleanup, before Setup replaces the previous installation's uninstall entry.
+  RecordedPreviousDir: String;
+  RecordedPreviousUninstaller: String;
+  RemainingFilesPage: TOutputMsgMemoWizardPage;
+  HasRemainingFiles: Boolean;
+
+// Folder of the installed OBS Studio
+function TryGetObsDir(var Dir: String): Boolean;
+begin
+  Result := RegQueryStringValue(HKLM32, 'SOFTWARE\OBS Studio', '', Dir) and (Dir <> '');
+end;
+
+function IsSameDir(const A, B: String): Boolean;
+begin
+  Result := CompareText(AddBackslash(A), AddBackslash(B)) = 0;
+end;
+
+function TryGetPreviousAppDir(var Dir: String): Boolean;
+begin
+  Result := RegQueryStringValue(HKLM32, UninstallKey, 'Inno Setup: App Path', Dir) and (Dir <> '');
+end;
+
+function TryGetPreviousAppDirElsewhere(var Dir: String): Boolean;
+begin
+  Result := TryGetPreviousAppDir(Dir) and not IsSameDir(Dir, ExpandConstant('{app}'));
+end;
+
+function TryGetPreviousUninstaller(var Path: String): Boolean;
+var
+  UninstallString: String;
+begin
+  Result := RegQueryStringValue(HKLM32, UninstallKey, 'UninstallString', UninstallString);
+  if Result then begin
+    Path := RemoveQuotes(UninstallString);
+    Result := Path <> '';
+  end;
+end;
+
+function PreviousUninstallerExists: Boolean;
+var
+  Uninstaller: String;
+begin
+  Result := TryGetPreviousUninstaller(Uninstaller) and FileExists(Uninstaller);
+end;
+
+// When IsDir is False, Path may end with a wildcard file name.
+procedure DeleteKnownFiles(const Path: String; const IsDir: Boolean);
+var
+  FindRec: TFindRec;
+begin
+  if not FindFirst(Path, FindRec) then
+    Exit;
+  FindClose(FindRec);
+  if DelTree(Path, IsDir, True, IsDir) then
+    Log(Format('Deleted "%s".', [Path]))
+  else
+    Log(Format('Failed to delete "%s".', [Path]));
+end;
+
+procedure AddIfExists(const List: TStringList; const Path: String);
+begin
+  if (FileExists(Path) or DirExists(Path)) and (List.IndexOf(Path) < 0) then
+    List.Add(Path);
+end;
+
+procedure AddLegacyLayoutFiles(const List: TStringList; const Dir: String);
+begin
+  AddIfExists(List, AddBackslash(Dir) + 'obs-plugins\64bit\{#MyAppName}.dll');
+  AddIfExists(List, AddBackslash(Dir) + 'obs-plugins\64bit\{#MyAppName}.pdb');
+  AddIfExists(List, AddBackslash(Dir) + 'data\obs-plugins\{#MyAppName}');
+end;
+
+#ifdef Legacy
+// credit where it's due :
+// following function come from https://github.com/Xaymar/obs-studio_amf-encoder-plugin/blob/master/%23Resources/Installer.in.iss#L45
+function GetDirName(Value: string): string;
+var
+  InstallPath: string;
+begin
+  // initialize default path, which will be returned when the following registry
+  // key queries fail due to missing keys or for some different reason
+  Result := '{autopf}\obs-studio';
+  // A previous installation in the plugin folder belongs to the package for OBS Studio 33 or later.
+  if TryGetPreviousAppDir(InstallPath) and
+    not IsSameDir(InstallPath, ExpandConstant('{#ProgramDataPluginDir}')) then
+    Result := InstallPath
+  else if TryGetObsDir(InstallPath) then
+    Result := InstallPath
+end;
+
+function TryGetVersionCheckDir(var Dir: String): Boolean;
+begin
+  Dir := ExpandConstant('{app}');
+  Result := True;
+end;
+
+function IsTargetObsMajor(const Major: Cardinal): Boolean;
+begin
+  Result := Major < FirstPluginsFolderObsMajor;
+end;
+
+function GetVersionWarning(const Dir, Version: String): String;
+begin
+  Result := Format('OBS Studio %s was found in "%s", ', [Version, Dir]) +
+    'but this installer is for OBS Studio 30.1 to 32.x.' + ParagraphBreak +
+    'For OBS Studio 33 or later, use the package whose file name does not contain "-obs30-32".';
+end;
+
+function GetVersionWarningChoices: String;
+begin
+  Result := 'Click Install to install this package anyway, Back to choose another folder, ' +
+    'or Cancel to exit Setup.';
+end;
+
+function MayBePortableObsDir(const Dir: String): Boolean;
+begin
+  Result := False;
+end;
+
+function TryGetOtherPackageDll(var Path: String): Boolean;
+begin
+  Path := ExpandConstant('{#ProgramDataPluginDir}\{#MyAppName}.dll');
+  Result := True;
+end;
+
+procedure DeleteOtherPackageFiles;
+begin
+  DeleteKnownFiles(ExpandConstant('{#ProgramDataPluginDir}'), True);
+end;
+
+procedure AddOtherPackageFiles(const List: TStringList);
+begin
+  AddIfExists(List, ExpandConstant('{#ProgramDataPluginDir}'));
+end;
+#else
+function TryGetVersionCheckDir(var Dir: String): Boolean;
+begin
+  Result := TryGetObsDir(Dir);
+end;
+
+function IsTargetObsMajor(const Major: Cardinal): Boolean;
+begin
+  Result := Major >= FirstPluginsFolderObsMajor;
+end;
+
+function GetVersionWarning(const Dir, Version: String): String;
+begin
+  Result := Format('OBS Studio %s was found in "%s", ', [Version, Dir]) +
+    'but this installer is for OBS Studio 33 or later.' + ParagraphBreak +
+    'For OBS Studio 30.1 to 32.x, use the package whose file name contains "-obs30-32".';
+end;
+
+function GetVersionWarningChoices: String;
+begin
+  Result := 'Click Install to install this package anyway, or Cancel to exit Setup.';
+end;
+
+// The marker files are those that OBS Studio looks for in its folder to run in portable mode.
+function MayBePortableObsDir(const Dir: String): Boolean;
+var
+  ObsDir: String;
+begin
+  if IsSameDir(Dir, ExpandConstant('{#ProgramDataPluginDir}')) then
+    Result := False
+  else if not TryGetObsDir(ObsDir) or not IsSameDir(Dir, ObsDir) then
+    Result := True
+  else
+    Result := FileExists(AddBackslash(Dir) + 'portable_mode') or
+      FileExists(AddBackslash(Dir) + 'obs_portable_mode') or
+      FileExists(AddBackslash(Dir) + 'portable_mode.txt') or
+      FileExists(AddBackslash(Dir) + 'obs_portable_mode.txt');
+end;
+
+function TryGetOtherPackageDll(var Path: String): Boolean;
+var
+  ObsDir: String;
+begin
+  Result := TryGetObsDir(ObsDir);
+  if Result then
+    Path := AddBackslash(ObsDir) + 'obs-plugins\64bit\{#MyAppName}.dll';
+end;
+
+procedure DeleteOtherPackageFiles;
+var
+  ObsDir: String;
+begin
+  if not TryGetObsDir(ObsDir) then
+    Exit;
+  DeleteKnownFiles(AddBackslash(ObsDir) + 'obs-plugins\64bit\{#MyAppName}.*', False);
+  DeleteKnownFiles(AddBackslash(ObsDir) + 'data\obs-plugins\{#MyAppName}', True);
+end;
+
+procedure AddOtherPackageFiles(const List: TStringList);
+var
+  ObsDir: String;
+begin
+  if TryGetObsDir(ObsDir) then
+    AddLegacyLayoutFiles(List, ObsDir);
+end;
+#endif
+
+// Version is empty when the version of obs64.exe cannot be read.
+function IsObsVersionMismatched(var Dir, Version: String): Boolean;
+var
+  VersionMS, VersionLS, Major: Cardinal;
+begin
+  Result := False;
+  Version := '';
+  if not TryGetVersionCheckDir(Dir) then begin
+    Dir := '';
+    Exit;
+  end;
+  if not GetVersionNumbers(AddBackslash(Dir) + 'bin\64bit\obs64.exe', VersionMS, VersionLS) then
+    Exit;
+  Major := VersionMS shr 16;
+  Version := IntToStr(Major) + '.' + IntToStr(VersionMS and $FFFF) + '.' +
+    IntToStr(VersionLS shr 16);
+  Result := not IsTargetObsMajor(Major);
+end;
+
+// Empty unless Dir may belong to portable OBS Studio.
+function GetPortableNote(const Dir, NewLine: String): String;
+begin
+  if MayBePortableObsDir(Dir) then
+    Result := 'Portable OBS Studio does not load plugins from the destination location.' +
+      NewLine + 'To keep the plugin in portable OBS Studio, cancel Setup and use the zip instead.'
+  else
+    Result := '';
+end;
+
+procedure OpenInstalledApps;
+var
+  ErrorCode: Integer;
+  Opened: Boolean;
+begin
+  try
+    Opened := ShellExecAsOriginalUser('open', InstalledAppsUri, '', '', SW_SHOWNORMAL, ewNoWait,
+      ErrorCode);
+    if not Opened then
+      Log(Format('Failed to open "%s": %s', [InstalledAppsUri, SysErrorMessage(ErrorCode)]));
+  except
+    Opened := False;
+    Log(Format('Failed to open "%s": %s', [InstalledAppsUri, GetExceptionMessage]));
+  end;
+  if not Opened then
+    MsgBox('Setup could not open ' + InstalledAppsName + '. Close OBS Studio, open ' +
+      'Installed apps from Apps in Windows Settings, uninstall {#MyAppName}, and then run ' +
+      'Setup again.', mbError, MB_OK);
+end;
+
+// Shown once, when the destination is known. True when the user chose to exit Setup.
+function AskToUninstallPreviousInstallationFirst(const DestDir: String): Boolean;
+var
+  PreviousDir, Text, PortableNote: String;
+  Buttons, Answer: Integer;
+begin
+  Result := False;
+  if WizardSilent or PreviousInstallationNotified or not TryGetPreviousAppDir(PreviousDir) or
+    IsSameDir(PreviousDir, DestDir) then
+    Exit;
+  PreviousInstallationNotified := True;
+  if not PreviousUninstallerExists then begin
+    Log(Format('The uninstaller of the previous installation in "%s" ' +
+      'is not found.', [PreviousDir]));
+    Exit;
+  end;
+  Text := 'A previous installation of {#MyAppName} is in another folder:' + #13#10 + PreviousDir +
+    ParagraphBreak +
+    'Close OBS Studio, and then uninstall {#MyAppName} from ' + InstalledAppsName +
+    ' before installing. Setup does not run its uninstaller.' + ParagraphBreak +
+    'If you install without uninstalling it, Installed apps lists only the new installation, ' +
+    'and Setup lists the files of the previous installation that remain when it finishes.';
+  PortableNote := GetPortableNote(PreviousDir, ' ');
+  if PortableNote <> '' then
+    Text := Text + ParagraphBreak + PortableNote;
+  Text := Text + ParagraphBreak + 'Open Installed apps and exit Setup now? ' +
+    'After uninstalling {#MyAppName} there, run Setup again. ' +
+    'Click No to continue without uninstalling it.';
+  if PortableNote <> '' then begin
+    Text := Text + ' Click Cancel to exit Setup without opening Installed apps.';
+    Buttons := MB_YESNOCANCEL;
+  end else
+    Buttons := MB_YESNO;
+  Log(Format('The previous installation is in "%s".', [PreviousDir]));
+  Answer := MsgBox(Text, mbConfirmation, Buttons);
+  if Answer = IDYES then begin
+    Log('Exiting Setup for the uninstallation of the previous installation.');
+    OpenInstalledApps;
+  end else if Answer = IDCANCEL then
+    Log('Exiting Setup without opening Installed apps.');
+  Result := (Answer = IDYES) or (Answer = IDCANCEL);
+end;
+
+// Makes Setup ask to close OBS Studio while it holds a DLL that the cleanup deletes.
+procedure RegisterExtraCloseApplicationsResources;
+var
+  OtherDll: String;
+begin
+  if TryGetOtherPackageDll(OtherDll) and FileExists(OtherDll) then
+    RegisterExtraCloseApplicationsResource(False, OtherDll);
+end;
+
+procedure AppendMemoSection(var Memo: String; const Section, NewLine: String);
+begin
+  if Section = '' then
+    Exit;
+  if Memo <> '' then
+    Memo := Memo + NewLine + NewLine;
+  Memo := Memo + Section;
+end;
+
+function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
+  MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
+var
+  Memo, PreviousDir, Section, PortableNote: String;
+begin
+  Memo := '';
+  AppendMemoSection(Memo, MemoUserInfoInfo, NewLine);
+  AppendMemoSection(Memo, MemoDirInfo, NewLine);
+  AppendMemoSection(Memo, MemoTypeInfo, NewLine);
+  AppendMemoSection(Memo, MemoComponentsInfo, NewLine);
+  AppendMemoSection(Memo, MemoGroupInfo, NewLine);
+  AppendMemoSection(Memo, MemoTasksInfo, NewLine);
+  if TryGetPreviousAppDirElsewhere(PreviousDir) and PreviousUninstallerExists then begin
+    Section := 'Previous installation of {#MyAppName} in another folder:' + NewLine + Space +
+      PreviousDir + NewLine + Space + 'Setup does not run its uninstaller.' + NewLine + Space +
+      'Close OBS Studio, and then uninstall {#MyAppName} from ' + InstalledAppsName +
+      ' before clicking Install.';
+    PortableNote := GetPortableNote(PreviousDir, NewLine + Space);
+    if PortableNote <> '' then
+      Section := Section + NewLine + Space + PortableNote;
+    AppendMemoSection(Memo, Section, NewLine);
+  end;
+  Result := Memo;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+var
+  Dir, Version: String;
+begin
+  if (CurPageID = wpReady) and not WizardSilent and IsObsVersionMismatched(Dir, Version) then
+    MsgBox(GetVersionWarning(Dir, Version) + ParagraphBreak + GetVersionWarningChoices, mbError,
+      MB_OK);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Dir, Version, Warning: String;
+begin
+  if IsObsVersionMismatched(Dir, Version) then begin
+    Warning := GetVersionWarning(Dir, Version);
+    StringChangeEx(Warning, #13#10#13#10, ' ', True);
+    Log('OBS Studio version check: ' + Warning);
+  end else if Version <> '' then
+    Log(Format('OBS Studio version check: OBS Studio %s in "%s" is supported.', [Version, Dir]))
+  else if Dir = '' then
+    Log('OBS Studio version check: skipped, the OBS Studio folder is unknown.')
+  else
+    Log(Format('OBS Studio version check: skipped, cannot read obs64.exe in "%s".', [Dir]));
+  Result := '';
+end;
+
+procedure CleanUpBeforeCopyingFiles;
+begin
+  if CleanedUp then
+    Exit;
+  CleanedUp := True;
+  if TryGetPreviousAppDirElsewhere(RecordedPreviousDir) then begin
+    if not TryGetPreviousUninstaller(RecordedPreviousUninstaller) then
+      RecordedPreviousUninstaller := '';
+    Log(Format('Leaving the previous installation in "%s" in place.', [RecordedPreviousDir]));
+  end else
+    RecordedPreviousDir := '';
+  DeleteOtherPackageFiles;
+end;
+
+procedure ListRemainingFiles(const List: TStringList);
+begin
+  AddOtherPackageFiles(List);
+  if RecordedPreviousDir <> '' then
+    AddLegacyLayoutFiles(List, RecordedPreviousDir);
+  if RecordedPreviousUninstaller <> '' then begin
+    AddIfExists(List, RecordedPreviousUninstaller);
+    AddIfExists(List, ChangeFileExt(RecordedPreviousUninstaller, '.dat'));
+    AddIfExists(List, ChangeFileExt(RecordedPreviousUninstaller, '.msg'));
+  end;
+end;
+
+procedure ShowRemainingFiles;
+var
+  List: TStringList;
+  Paths, Text: String;
+begin
+  List := TStringList.Create;
+  try
+    ListRemainingFiles(List);
+    HasRemainingFiles := List.Count > 0;
+    if HasRemainingFiles then begin
+      Paths := TrimRight(List.Text);
+      Text := Paths;
+      if List.IndexOf(RecordedPreviousUninstaller) >= 0 then
+        Text := Text + ParagraphBreak +
+          Format('Do not run "%s": ', [ExtractFileName(RecordedPreviousUninstaller)]) +
+          'it would remove the new installation of {#MyAppName} from ' + InstalledAppsName + '.';
+      if (RecordedPreviousDir <> '') and MayBePortableObsDir(RecordedPreviousDir) then
+        Text := Text + ParagraphBreak +
+          Format('If portable OBS Studio in "%s" still uses the plugin, ', [RecordedPreviousDir]) +
+          'keep the files in that folder.';
+      RemainingFilesPage.RichEditViewer.Lines.Text := Text;
+      StringChangeEx(Paths, #13#10, '; ', True);
+      Log('Files of an earlier installation remain: ' + Paths);
+    end;
+  finally
+    List.Free;
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    ShowRemainingFiles;
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := (PageID = RemainingFilesPage.ID) and not HasRemainingFiles;
+end;
+
+#ifdef Legacy
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  if (CurPageID = wpSelectDir) and
+    AskToUninstallPreviousInstallationFirst(WizardDirValue) then begin
+    ExitingSetup := True;
+    WizardForm.Close;
+    Result := False;
+  end;
+end;
+
+procedure CancelButtonClick(CurPageID: Integer; var Cancel, Confirm: Boolean);
+begin
+  if ExitingSetup then
+    Confirm := False;
+end;
+#else
+function InitializeSetup(): Boolean;
+begin
+  Result := not AskToUninstallPreviousInstallationFirst(ExpandConstant('{#ProgramDataPluginDir}'));
+end;
+#endif
+
 procedure InitializeWizard();
 var
   GPLText: AnsiString;
@@ -47,19 +532,10 @@ begin
     'Press Page Down to see the rest of the agreement. Once you are aware of your rights, click Next to continue.',
     String(GPLText)
   );
+  RemainingFilesPage := CreateOutputMsgMemoPage(wpInfoAfter,
+    'Remaining Files', 'Files of an earlier installation of {#MyAppName} remain.',
+    'Setup did not remove the files and folders below. To remove them, close OBS Studio, and ' +
+    'then delete them in File Explorer, which may ask for administrator permission.',
+    ''
+  );
 end;
-
-// credit where it's due :
-// following function come from https://github.com/Xaymar/obs-studio_amf-encoder-plugin/blob/master/%23Resources/Installer.in.iss#L45
-function GetDirName(Value: string): string;
-var
-  InstallPath: string;
-begin
-  // initialize default path, which will be returned when the following registry
-  // key queries fail due to missing keys or for some different reason
-  Result := '{autopf}\obs-studio';
-  // query the first registry value; if this succeeds, return the obtained value
-  if RegQueryStringValue(HKLM32, 'SOFTWARE\OBS Studio', '', InstallPath) then
-    Result := InstallPath
-end;
-

@@ -23,6 +23,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <obs.hpp>
 
 #include <atomic>
+#include <memory>
 
 #include <QFrame>
 #include <QPointer>
@@ -53,6 +54,16 @@ enum RowOutputType {
     ROW_OUTPUT_REPLAY_BUFFER = 3,
 };
 
+struct OutputRowKey {
+    RowOutputType outputType;
+    size_t streamingIndex; // 0 unless outputType is ROW_OUTPUT_STREAMING
+
+    bool operator==(const OutputRowKey &other) const
+    {
+        return outputType == other.outputType && streamingIndex == other.streamingIndex;
+    }
+};
+
 struct BranchOutputInfo {
     bool isFilter = false; // false: Program Output
     QString sourceName;    // filter: parent source name; Program Output: the dock's input column text
@@ -65,6 +76,7 @@ class OutputTableCellItem : public QTableWidgetItem {
     enum ItemRole {
         ValueRole = Qt::UserRole,
         RowIdRole,
+        SortRankRole,
     };
 
 public:
@@ -72,6 +84,7 @@ public:
     ~OutputTableCellItem() {}
 
     bool operator<(const QTableWidgetItem &other) const override;
+    inline void setSortRank(int rank) { setData(SortRankRole, rank); }
     inline void setRowId(const QString &id) { setData(RowIdRole, id); }
     inline QString rowId() const { return data(RowIdRole).toString(); }
     inline QVariant value() const { return data(ValueRole); }
@@ -81,6 +94,7 @@ class LabelCell : public QLabel {
     Q_OBJECT
 
     OutputTableCellItem *_item;
+    std::unique_ptr<OutputTableCellItem> ownedItem; // Holds _item once taken from the table
 
 public:
     explicit LabelCell(const QString &rowId, QWidget *parent = (QWidget *)nullptr);
@@ -88,16 +102,25 @@ public:
     ~LabelCell();
 
     inline void setTextValue(const QString &textValue);
+    // For the statistics cells, which always hold a double sort value: -1.0 when the text is empty
+    inline void setTextValue(const QString &textValue, double sortValue)
+    {
+        setText(textValue);
+        setValue(sortValue);
+    }
     inline void setValue(const QVariant &value) { _item->setData(Qt::UserRole, value); }
     inline OutputTableCellItem *item() const { return _item; }
+    void takeItemFromTable();
 };
 
 class FilterCell : public QWidget {
     Q_OBJECT
 
     OutputTableCellItem *_item;
+    std::unique_ptr<OutputTableCellItem> ownedItem; // Holds _item once taken from the table
     QCheckBox *visibilityCheckbox;
     QLabel *name;
+    OBSWeakSourceAutoRelease weakSource;
 
     OBSSignal enableSignal;
     OBSSignal filterRenamedSignal;
@@ -117,6 +140,7 @@ public:
     void setTextValue(const QString &value);
     inline bool isVisibilityChecked() const { return visibilityCheckbox->isChecked(); }
     inline OutputTableCellItem *item() const { return _item; }
+    void takeItemFromTable();
 };
 
 class ParentCell : public LabelCell {
@@ -139,6 +163,7 @@ class OutputCell : public QWidget {
     Q_OBJECT
 
     OutputTableCellItem *_item;
+    std::unique_ptr<OutputTableCellItem> ownedItem; // Holds _item once taken from the table
     QCheckBox *outputToggleCheckbox;
     QLabel *name;
     RowOutputType outputType;
@@ -163,12 +188,14 @@ public:
     void setChecked(bool checked);
     inline bool isChecked() const { return outputToggleCheckbox->isChecked(); }
     inline OutputTableCellItem *item() const { return _item; }
+    void takeItemFromTable();
 };
 
 class StatusCell : public QWidget {
     Q_OBJECT
 
     OutputTableCellItem *_item;
+    std::unique_ptr<OutputTableCellItem> ownedItem; // Holds _item once taken from the table
     QLabel *streamingIcon;
     QLabel *recordingIcon;
     QLabel *recordingPausedIcon;
@@ -214,6 +241,7 @@ public:
     inline void setSaveReplayBufferButtonShow(bool show) { saveReplayBufferButton->setVisible(show); };
     inline bool isSaveReplayBufferButtonShow() const { return saveReplayBufferButton->isVisible(); };
     inline OutputTableCellItem *item() const { return _item; }
+    void takeItemFromTable();
 };
 
 // Q_OBJECT gives this class its own class name, which the accessibility factory matches.
@@ -294,7 +322,12 @@ class BranchOutputStatusDock : public QFrame {
     Qt::SortOrder sortingOrder;
 
     void update();
+    void addRow(BranchOutput *output, size_t streamingIndex, RowOutputType outputType, size_t groupIndex = 0);
+    // The rows addOutput() creates for the output, in groupIndex order
+    QList<OutputRowKey> listRowKeys(BranchOutput *output);
+    void addOutput(obs_weak_source_t *contextWeak);
     void updateOutputToggles(BranchOutput *output);
+    void refreshOutputUuids();
     QList<BranchOutputInfo> buildOutputListSnapshot() const;
     void publishOutputListSnapshot();
     void applyEnableAllButtonEnabled();
@@ -317,6 +350,8 @@ class BranchOutputStatusDock : public QFrame {
     int rowUnderPointer() const;
     void retargetHoveredRow();
     void resyncHoveredRow();
+    // Negative when a goes above b, positive when below, 0 when they tie
+    int compareRows(const OutputTableRow *a, const OutputTableRow *b) const;
 
     static void onOBSFrontendEvent(enum obs_frontend_event event, void *param);
     static void onEanbleAllHotkeyPressed(void *data, obs_hotkey_id id, obs_hotkey *hotkey, bool pressed);
@@ -347,9 +382,13 @@ public:
     explicit BranchOutputStatusDock(QWidget *parent = (QWidget *)nullptr);
     ~BranchOutputStatusDock();
 
+    // Callable from any thread while contextSource is alive
+    void queueAddOutput(obs_source_t *contextSource);
+    // UI thread only. Rebuilds the rows of the output when they differ from its listed output types.
+    // Creates no row for an output that has none.
+    void syncOutputRows(obs_weak_source_t *contextWeak);
+
 public slots:
-    void addRow(BranchOutput *output, size_t streamingIndex, RowOutputType outputType, size_t groupIndex = 0);
-    void addOutput(BranchOutput *output);
     void removeOutput(BranchOutput *output);
     void setEabnleAll(bool enabled);
     void splitRecordingAll();
@@ -403,12 +442,18 @@ class OutputTableRow : public QObject {
     void update();
     void updateOutputToggle();
     void reset();
+    void clearStats();
     void splitRecording();
     void pauseRecording();
     void unpauseRecording();
     void addChapterToRecording();
     void openSettings();
+    bool refreshUuids();
     void updateRowId();
+    void detachFromTable();
+    OutputTableCellItem *cellItem(int column) const;
+    int outputOrder() const;
+    void setSortRank(int rank);
 
     long double kbps = 0.0l;
 

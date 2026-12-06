@@ -72,6 +72,60 @@
 
 Please download latest install package from [Release](https://github.com/OPENSPHERE-Inc/branch-output/releases)
 
+Windows では、お使いの OBS Studio のバージョンに合ったパッケージをダウンロードしてください。
+
+- OBS 33 以降: ファイル名に `-obs30-32` を含まないパッケージ
+  - インストーラー: `C:\ProgramData\obs-studio\plugins\osi-branch-output\` にインストールします。
+  - zip: `C:\ProgramData\obs-studio\plugins\`、またはポータブル版 OBS のフォルダーの `plugins\` に
+    展開します。
+- OBS 30.1〜32.x: ファイル名に `-obs30-32` を含むパッケージ
+  - インストーラー: セットアップ中に選んだフォルダーにインストールします。
+    既定は以前のインストールのフォルダー、それがなければ OBS のインストールフォルダーです。
+  - zip: OBS のインストールフォルダー（例: `C:\Program Files\obs-studio\`）、または
+    ポータブル版 OBS のフォルダーに展開します。
+- ポータブル版の OBS 33 以降、または複数の OBS: zip を使ってください。
+  - ポータブル版 OBS は `C:\ProgramData\obs-studio\plugins\` からプラグインを読み込みません。
+  - 2 つのインストーラーはマシンごとに 1 つのインストールを共有するので、
+    Windows の設定の「インストールされているアプリ」（Windows 10 では「アプリと機能」）には
+    最後のインストールだけが表示されます。
+
+## Windows での更新とパッケージの切り替え
+
+OBS 30.1〜32.x 向けのパッケージは、バージョン 1.1.1 以前の Branch Output と同じく
+OBS のインストールフォルダーに、OBS 33 以降向けのパッケージは
+`C:\ProgramData\obs-studio\plugins\` にプラグインをインストールします。
+インストーラーは、別のフォルダーにある以前のインストールをアンインストールしません。
+
+同梱スクリプトを使っている場合は、スクリプトの場所が変わることがあるので、
+先に API リファレンスの [サンプルスクリプトの使い方](./API_ja.md#サンプルスクリプトの使い方) を確認してください。
+
+1. バージョン 1.1.1 以前から OBS 33 以降向けのパッケージで更新する場合や、
+   パッケージを切り替える場合は、インストールする前に、OBS を終了してから、
+   Windows の設定の「インストールされているアプリ」（Windows 10 では「アプリと機能」）で
+   `osi-branch-output` をアンインストールしてください。
+   - 同じフォルダーへの更新では、アンインストールは不要です。
+     OBS 30.1〜32.x 向けのパッケージのインストーラーは、そのフォルダーを既定にします。
+   - インストーラーは別のフォルダーに以前のインストールを見つけると、
+     「インストールされているアプリ」を開いて終了するか尋ねます。
+     アンインストールしてから、インストーラーをもう一度実行してください。
+     ポータブル版 OBS でプラグインを使い続ける場合は、代わりに zip を使ってください。
+2. アンインストールせずにインストールした場合や、zip を切り替えた場合は、OBS を終了してから
+   もう一方のパッケージのファイルを手動で削除してください。
+   - インストーラーは、インストールの後に残っているファイルを表示します。
+   - OBS のインストールフォルダー（例: `C:\Program Files\obs-studio\`）、
+     またはポータブル版 OBS のフォルダーにあるもの:
+     - `obs-plugins\64bit\osi-branch-output.dll`
+     - `obs-plugins\64bit\osi-branch-output.pdb`
+     - `data\obs-plugins\osi-branch-output\`
+     - インストーラーが表示したアンインストーラーのファイル
+       （`unins000.exe`、`unins000.dat`、`unins000.msg` など）
+       - ほかのプラグインのインストーラーも同じ名前を使うので、
+         インストーラーが表示したファイルだけを削除してください。
+       - このアンインストーラーは実行しないでください。
+         新しいインストールが「インストールされているアプリ」から消えます。
+   - OBS 33 以降向けのパッケージのもの: `C:\ProgramData\obs-studio\plugins\osi-branch-output\`、
+     またはポータブル版 OBS のフォルダーの `plugins\osi-branch-output\`
+
 # User manual
 
 [こちらのブログ記事](https://blog.opensphere.co.jp/posts/branchoutput001) に日本語でより詳しい使い方を掲載していますので参照ください。

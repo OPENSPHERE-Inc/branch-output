@@ -1,6 +1,6 @@
 # Regression cases (macOS)
 
-Scope `all` runs on 32.2, 31.1, and 30.1.2; scope `latest` runs on 32.2 only. Issue numbers name the bug an item guards against. "Within 5 s" limits are pass criteria; a longer wait is a failure. The dock refreshes statuses every 2 s; judge a status after the next refresh.
+Scope `all` runs on 33.0, 31.1, and 30.1.2; scope `latest` runs on 33.0 only. An item marked scope `latest` in a case of scope `all` runs on 33.0 only. Issue numbers name the bug an item guards against. "Within 5 s" limits are pass criteria; a longer wait is a failure. The dock refreshes statuses every 2 s; judge a status after the next refresh.
 
 ## Fixture
 
@@ -18,7 +18,7 @@ Build it on each instance.
 
 Defaults unless a case says otherwise: one Branch Output filter on `Media` with x264, Save Path `<root>/work/bo-rec`, dock Interlock "Always ON", every dock checkbox on, and `Main` in Program. Remove filters left by earlier cases when they would affect the result.
 
-Press the properties' Apply once after adding a filter in any case (for example the filter on the scene `Main` in R09): a newly added filter, and a filter loaded with every output type off, starts no output until then, even when obs-websocket sets its settings and enables it. Settings changed through obs-websocket after that take effect.
+Press the properties' Apply once after adding a filter in the GUI in any case (for example the filter on the scene `Main` in R09): a newly added filter, and a filter loaded with every output type off, starts no output until then, even when obs-websocket sets its settings and enables it. Settings changed through obs-websocket after that take effect. A filter that obs-websocket `CreateSourceFilter` creates with an output type on in its `filterSettings` starts its outputs without Apply (R19).
 
 The hardware encoder in R01 and R08 is Apple VT H264 Hardware Encoder.
 
@@ -28,7 +28,7 @@ On 30.1.2, never stop a recording that goes through ffmpeg-mux while another one
 - R12: "Deactivate All" stops every filter at once, so record on one filter only: run a recording on one filter, streaming on another, and a replay buffer on the third.
 - When a stop hangs anyway, `lsof -p` on the `obs-ffmpeg-mux` processes shows the inherited PIPE fds; killing the later-started muxers releases the hang.
 
-Stopping a reconnecting RTMP slot while libobs is inside a connect attempt (between `Connecting to RTMP URL` and the attempt's result) freezes OBS on macOS (#238). When OBS stops responding right after such a stop (R02 Edge, M11's removal while reconnecting, M13's Edge), take a `sample` of the process, record FAIL with #238, kill OBS, and continue.
+Stopping a reconnecting RTMP slot while libobs is inside a connect attempt (between `Connecting to RTMP URL` and the attempt's result) freezes OBS on macOS (#238). When OBS stops responding right after such a stop (R02 Edge, R15's restart while reconnecting, M11's removal while reconnecting, M13's Edge), take a `sample` of the process, record FAIL with #238, kill OBS, and continue.
 
 ## R01 Startup and new filter — all
 
@@ -57,7 +57,7 @@ Edge:
 
 ## R03 Recording — all
 
-Do: Streaming off, Stream Recording on, a file name format containing `%1` and `%2`. Record Matroska, then Hybrid MP4 (not on 30.1.2), then Hybrid MOV (32.2 only). Then turn "Use profile's recording path" on and record once more.
+Do: Streaming off, Stream Recording on, a file name format containing `%1` and `%2`. Record Matroska, then Hybrid MP4 (not on 30.1.2), then Hybrid MOV (32.2 and later). Then turn "Use profile's recording path" on and record once more.
 
 Pass:
 
@@ -69,11 +69,11 @@ Pass:
 Edge:
 
 - 31.1 and 30.1.2 lack Hybrid MOV's output type, and 30.1.2 also Hybrid MP4's: the properties list such a format grayed out and unselectable. Set `rec_format` to `hybrid_mov` through obs-websocket: no recording starts, the log has `Recording format 'hybrid_mov' requires output type 'mov_output', which this OBS does not provide` (repeated each second while the setting stays), and opening and closing the properties leaves `rec_format` at `hybrid_mov`. On 30.1.2, do the same with `hybrid_mp4` (`mp4_output`).
-- 32.2, Hybrid MOV with the filter's `audio_encoder` set to `ffmpeg_opus`: no recording starts, and the log has `Recording format 'hybrid_mov' does not support codec 'opus'`. With `ffmpeg_pcm_s16le` it records, and the file's audio carries the 1 kHz tone. Hybrid MP4 with `ffmpeg_opus` still records. Restore the AAC encoder afterwards.
+- 32.2 and later, Hybrid MOV with the filter's `audio_encoder` set to `ffmpeg_opus`: no recording starts, and the log has `Recording format 'hybrid_mov' does not support codec 'opus'`. With `ffmpeg_pcm_s16le` it records, and the file's audio carries the 1 kHz tone. Hybrid MP4 with `ffmpeg_opus` still records. Restore the AAC encoder afterwards.
 
 ## R04 Recording control — all
 
-Do: record Matroska with "Generate File Name without Space" on and a file name format containing spaces. First use "Split by Size" with a small size (for example 2 MB). Then use "Only split manually" and operate the dock: the row's Split / Pause / Unpause buttons and the Split All / Pause All / Unpause All buttons. On Hybrid MP4 (not 30.1.2) and Hybrid MOV (32.2 only), also split once and add a chapter from the dock.
+Do: record Matroska with "Generate File Name without Space" on and a file name format containing spaces. First use "Split by Size" with a small size (for example 2 MB). Then use "Only split manually" and operate the dock: the row's Split / Pause / Unpause buttons and the Split All / Pause All / Unpause All buttons. On Hybrid MP4 (not 30.1.2) and Hybrid MOV (32.2 and later), also split once and add a chapter from the dock.
 
 Pass:
 
@@ -94,7 +94,7 @@ Pass:
 - Each save writes one file per saved filter, about 10 s long and at most 11 s (a save keeps whole keyframe intervals, so it can exceed the maximum by one interval), with video and audio, and logs `Replay buffer saved`.
 - The saved file names expand `%1` and `%2` as in R03.
 
-Edge, 32.2 only: with OBS closed, set `RecFormat2=hybrid_mov` under `[SimpleOutput]` in the profile's `basic.ini`, and delete `recently.json` (R01). Add a new filter, turn Replay Buffer on, and Apply: the properties show Hybrid MOV as the recording format and MOV as the replay buffer format, and a save writes a `.mov` file with video and audio. Restore `RecFormat2` the same way afterwards.
+Edge, 32.2 and later: with OBS closed, set `RecFormat2=hybrid_mov` under `[SimpleOutput]` in the profile's `basic.ini`, and delete `recently.json` (R01). Add a new filter, turn Replay Buffer on, and Apply: the properties show Hybrid MOV as the recording format and MOV as the replay buffer format, and a save writes a `.mov` file with video and audio. Restore `RecFormat2` the same way afterwards.
 
 ## R06 Audio sources — latest
 
@@ -148,12 +148,12 @@ Pass:
 - The filter's outputs run exactly while the interlock condition holds (Always ON: always; Always OFF: never), starting and stopping within 5 s.
 - An unchecked dock checkbox keeps its output off even while the condition holds.
 
-Virtual Cam: the virtual camera is a system extension that runs only from `/Applications/OBS.app`. Test the Virtual Cam value on 32.2 when both conditions below hold; otherwise SKIP it, give the unmet condition as the reason, and do not start the virtual camera.
+Virtual Cam: the virtual camera is a system extension that runs only from `/Applications/OBS.app`. Test the Virtual Cam value on 33.0 when both conditions below hold; otherwise SKIP it, give the unmet condition as the reason, and do not start the virtual camera.
 
-- `/Applications/OBS.app` is the same release as the 32.2 under test.
+- `/Applications/OBS.app` is the same release as the 33.0 under test.
 - `systemextensionsctl list` shows `com.obsproject.obs-studio.mac-camera-extension` of that release as `[activated enabled]`.
 
-For this value only, launch `CFFIXED_USER_HOME=<root>/home /Applications/OBS.app/Contents/MacOS/OBS --disable-updater` with the 32.2 instance's `<root>`, run the launch checks of the ground rules, and confirm with `lsof` that `osi-branch-output` loads from `<config>/plugins/`. Never change files inside `/Applications/OBS.app`.
+For this value only, launch `CFFIXED_USER_HOME=<root>/home /Applications/OBS.app/Contents/MacOS/OBS --disable-updater` with the 33.0 instance's `<root>`, run the launch checks of the ground rules, and confirm with `lsof` that `osi-branch-output` loads from `<config>/plugins/`. Never change files inside `/Applications/OBS.app`.
 
 When the virtual camera still fails to start, SKIP the value with the failure as the reason: an extension whose version just changed works only after the machine reboots.
 
@@ -179,6 +179,13 @@ Pass:
 - Clicking a recording or replay buffer row's folder cell opens its save folder in Finder.
 - The Interlock value is kept per profile: set different values in `BORegression` and `BORegression2`; switching profiles shows each profile's own value.
 
+Edge, scope `latest`: sorting. Set the filter on `Media` to Streaming with Stream Count 2 (each slot pointing at its own local RTMP receiver), Stream Recording, and Replay Buffer, with a video bitrate (`bitrate`) of 800 kbps, and run Stream Recording on the filter on `Quad` with x264 at 12000 kbps (when it has another Video Encoder, switch it to x264 in its properties; leave `rate_control` at its default, CBR). Sort by pressing the column headers. Afterwards sort by the Filter column in ascending order again and restore both bitrates.
+
+- Filter column, ascending: `Media`'s rows read Streaming 1, Streaming 2, Recording, Replay Buffer (#226). Descending: only the order of the filters reverses, and each filter's rows keep that order.
+- Press the Output column header, press it again to reverse the order, then press the Filter column header: `Media`'s rows read Streaming 1, Streaming 2, Recording, Replay Buffer again.
+- Sent Size, ascending: the rows without a value, the Replay Buffer rows included, come first, and the rows with a value follow in increasing order of size; descending, the rows with a value come first in decreasing order of size, and the rows without a value last (#269). Judge each order only on a screenshot that shows two sizes that would swap in text order, such as 9.6 MiB and 10.2 MiB, or 12.0 MiB and 100.0 MiB; when it shows none, take another later without pressing the header again (the dock re-sorts the rows on each refresh). At 12000 kbps, `Quad`'s Recording row reaches 100 MiB in about 70 s.
+- Bit Rate, ascending: the kb/s rows come above the Mb/s rows, and the `Quad` filter's Recording row is a Mb/s row: x264's CBR pads even a still picture up to the set bitrate. Before judging, check that the log has, after the latest change of the `Quad` filter's settings (by Apply or through obs-websocket, whichever came last), an x264 `settings:` block with `rate_control: CBR` and a `bitrate:` of 12000. Ignore the name in the block's `[x264 encoder: '...']` prefix: the encoder takes the filter's name, and the three filters share the default name `Branch Output`. When there is no such block, compare the `Quad` filter's properties with x264, CBR, and 12000: when they differ, correct them, Apply, and look for such a block after that Apply; when they match, this item fails.
+
 ## R13 Hotkey actions — all
 
 Do: in Settings → Hotkeys, assign unused combinations (for example Control+Option+Shift+{key}) to one hotkey of each kind: the filter's Enable / Disable, Enable / Disable All Branch Outputs, the filter's all-streaming and slot-1 Enable / Disable, recording Enable / Disable, replay buffer Enable / Disable, Split, Pause, Unpause, Add chapter, Save replay buffer, and the "all" variants of split, pause, unpause, chapter, and save. Press each with OBS frontmost and its main window focused, with the filter's streaming off while testing Pause and Unpause (pausing is refused while the filter streams). After a Split key, wait for the new file before pressing a Pause key: a split still pending at Pause waits until after Unpause. Keep the assignments for R14.
@@ -188,18 +195,22 @@ Pass:
 - Each key acts on its target only, and the dock checkboxes update immediately.
 - The "all" hotkeys also work with the dock closed.
 - While the replay buffer runs, including after its Enable key restarts it, Settings → Hotkeys has no heading with the filter's name holding a "Save Replay" entry (#218). OBS's own "Save Replay" for the profile's replay buffer is a different entry.
-- Add chapter acts only on Hybrid MP4 and Hybrid MOV recordings (on 32.2, press it on one recording of each); on 30.1.2 it is expected to do nothing.
+- Add chapter acts only on Hybrid MP4 and Hybrid MOV recordings (on 32.2 and later, press it on one recording of each); on 30.1.2 it is expected to do nothing.
 
 ## R14 Hotkey persistence — all
 
 Do and Pass: after each operation below, Settings → Hotkeys shows the R13 assignments and no filter-name heading with a "Save Replay" entry (R13).
 
 - Turn Stream Recording off, Apply, turn it on, Apply: the recording group has all 6 items (Split, Pause, Unpause, Add chapter, Enable, Disable) with their keys. Do the same for Replay Buffer: 3 items (Save, Enable, Disable).
-- Rename the filter: keys kept, and the descriptions show the new name.
+- Rename the filter, and rename its parent source `Media` through obs-websocket `SetInputName`: keys kept, the descriptions show the new filter name, and the dock's Filter and Source columns show the new names (#180). Rename `Media` back afterwards.
 - Delete the filter, then Undo: keys restored, and the outputs run again.
 - Restart OBS: keys kept.
 - Launch with `--safe-mode`, exit, and launch normally: keys kept.
 - Switch to `BORegression2` and back: keys kept, including the "all" hotkeys.
+- Scene collection duplication (#228, #233): turn Replay Buffer off and Apply. Duplicate the scene collection with Scene Collection → Duplicate under a name no collection uses (for example `BORegressionR14`): type the name directly, and check that the field shows exactly that text before Return. In the duplicate, turn Replay Buffer on and Apply. Finally switch back to `BORegression`, and turn Replay Buffer on and Apply.
+  - 30.1.2: in the duplicate, the replay buffer's 3 items (Save, Enable, Disable) have their R13 keys, also after an OBS restart that stays in the duplicate (not launched with `--collection BORegression`). The log has the filter's `Hotkey bindings re-keyed from source UUID` and `Refreshed UUIDs of {n} dock rows after scene collection change`.
+  - 31.1 and later: in the duplicate, the keys remain, and neither line is logged.
+  - Restart only on 30.1.2.
 
 ## R15 Apply semantics — all
 
@@ -207,6 +218,21 @@ Do and Pass:
 
 - Change the resolution in the properties without pressing Apply: the running outputs continue and the dock does not change. Press Apply: the outputs restart once with the new resolution (a single `Settings change detected, Attempting restart` line).
 - While streaming runs, turn the Replay Buffer group on without Apply: no replay buffer starts. Apply: the outputs restart once, the replay buffer shows "Buffering" afterwards, and OBS stays responsive (#184).
+
+Edge. These items check no unapplied state: apply each change with Apply or through obs-websocket.
+
+- Restart while reconnecting (#201): run Streaming with Stream Count 2 as in R02, and Stream Recording. From one command, stop receiver 1 and then change the resolution through obs-websocket within 2 s of a `Reconnecting in` line whose wait is 5 s or longer, reacting only to log lines written after the command started (for example a helper under `<work>/scripts/` that notes the log size, stops receiver 1, follows the new lines, and then runs `obsws.py filter-set`): a restart tick that overlaps libobs' connect attempt can freeze OBS for good (#238, handled as the #238 paragraph above says). Such lines appear only late in an episode; when `Attempting reactivate the streaming output` appears before one, let the command end without sending, restart receiver 1, wait for slot 1 to go "Live", and redo the step. Then restart receiver 1. The output restart also ends slot 2's connection, which ends receiver 2's ffmpeg: once it has exited after the `Settings change detected` line, start it again with a new output file, and wait for slot 2 to go "Live" again (connection attempts refused before then are expected).
+  - OBS stays responsive, and slot 2 and the recording keep running until the restart: the log shows neither stop before the `Settings change detected` line, and the recording file from before the restart plays to its end.
+  - The change logs a single `Settings change detected, Attempting restart` line. The restart stops and starts every output at once, and the recording and slot 2's connection after it (the new file of receiver 2) have the new resolution.
+  - Restarting receiver 1 brings slot 1 back to "Live".
+  - Do not judge by how long the restart waits: it depends on how fast a connection to the closed port fails.
+- Output type turned on while the filter is disabled (#181): turn Replay Buffer off and apply. Disable the filter with the eye icon, turn Replay Buffer on, and apply: the Replay Buffer row appears within 5 s, showing "Inactive". Enable the filter afterwards.
+- Output type turned off while a slot connects (#181), scope `latest`: with the recording running, point slot 1 at the stall listener (SKILL.md's "Local receivers") with the server `rtmp://127.0.0.1:{port}/live`, where {port} is the listener's port, not with its `tcp://` URL. Slot 1 enters its initial connection, which libobs gives up after about 30 s. While slot 1 connects and the recording runs, turn Stream Recording off and apply it. After the checks, stop the stall listener.
+  - Until the recording stops, the Recording row stays in the dock, and the recording's 6 hotkeys (R14's recording group, named `SplitRecordingFile.{uuid}` and so on) stay in `GetHotkeyList`.
+  - Within 5 s of stopping the stall listener, the recording stops, and both its row and its hotkeys go.
+  - End the connection attempt only by stopping the stall listener: any operation that stops a connecting slot (disabling the filter, quitting OBS, switching scene collections) freezes OBS for good (#238).
+  - Check the row and the hotkeys before the deferred restart's `Settings change detected` line. When libobs gives up first and that restart stops the recording, redo the item instead of failing it.
+  - Afterwards point slot 1 back at receiver 1 and turn Stream Recording on.
 
 ## R16 Source availability — latest
 
@@ -245,7 +271,11 @@ Do and Pass:
 
 - Toggle the filter's eye icon five times quickly while every output runs: the filter ends in the last state, and no failure line is logged.
 - Switch to the scene collection `BORegression2` and back, once with outputs running and once with them stopped: no crash, and the dock lists only the current collection's filters.
-- Quit OBS once with outputs running and once with them stopped, each from a session launched for this item: shutdown completes, no new `OBS*.ips` appears in `~/Library/Logs/DiagnosticReports/`, and the log ends with `Number of memory leaks: 0`. In any session, OBS itself leaks one per `RTMP_ReadPacket error` line in the log: it does not free a packet when it detects an RTMP disconnect while reading, as after a case stops a receiver. Other sessions can also end with leaks of OBS itself (the first session of an instance; on 30.1.2, one per SRT `Failed to open the url`).
+- Quit OBS once with outputs running and once with them stopped, each from a session launched for this item: shutdown completes, no new `OBS*.ips` appears in `~/Library/Logs/DiagnosticReports/`, and the log ends with `Number of memory leaks: 0`. In any session, OBS itself leaks one per `RTMP_ReadPacket error` line in the log: it does not free a packet when it detects an RTMP disconnect while reading, as after a case stops a receiver. It also leaks one per RTMP disconnect before the stream has sent its headers, which logs a `WriteN, RTMP send error` line followed by `Total frames output: 1` for that streaming output: it does not free the packet it took for the first send. Other sessions can also end with leaks of OBS itself (the first session of an instance; on 30.1.2, one per SRT `Failed to open the url`).
+  - Filters created through obs-websocket: in the session that quits with outputs running, before the quit, create a Branch Output filter on `Quad` with obs-websocket `CreateSourceFilter` (`filterKind` `osi_branch_output`, and `filterSettings` with `stream_recording` true and `path` the Defaults' Save Path), pressing no Apply in the GUI (#173). Once it records, change one of its settings through obs-websocket and remove it right away with `RemoveSourceFilter` (#180). Then create and remove such a filter 5 more times, about 1 s apart or less. Each of these recordings starts after the recording of the filter on `Media` and stops before it, which keeps the 30.1.2 ffmpeg-mux rule. When OBS crashes during these steps, judge the quit with outputs running in another session launched for it, in which these steps are not run.
+    - Within 5 s of the first creation, its recording starts without Apply, and the dock lists its row.
+    - The removal right after the settings change does not crash OBS, and the row leaves the dock within 5 s.
+    - After the 5 quick repetitions, OBS has not crashed and no row of these filters remains in the dock. A crash right after a removal matches #265, and a row left behind #263.
 
 ## Program Output
 
@@ -464,6 +494,7 @@ Do and Pass:
   - Launch with `--safe-mode`, exit, and launch normally.
   - Switch to the profile `BORegression2` and back. While in `BORegression2`, no item naming a Program Output has a key.
   - Note the names that `GetHotkeyList` lists for `Program 1`, and quit OBS: `[Hotkeys]` in `BORegression`'s `basic.ini` has an entry with a non-empty `bindings` for each of them. Delete `hotkey_bindings` from `Program 1`'s `settings` in `BORegression`'s `branchOutputPrograms.json`, and launch OBS: the assignments come back from `[Hotkeys]`. Restart the receiver and press `Program 1`'s Enable All Streaming key: its slot goes "Live".
+  - Scene collection duplication (#228, #233): stop `Program 1`'s streaming with its Disable All Streaming key, and stop the receiver. Turn `Program 1`'s Replay Buffer off through obs-websocket, duplicate the scene collection as R14 does (for example `BORegressionM12`), turn its Replay Buffer on in the duplicate, and finally switch back to `BORegression`. A Program Output belongs to the profile, so both collections have the same `Program 1`. In the duplicate, its 3 replay buffer items keep their keys. The log and the restart follow R14 by version: on 30.1.2, the re-key line of `Program 1` and the `Refreshed UUIDs` line appear, and the keys survive an OBS restart in the duplicate; on 31.1 and later, neither line appears.
 - Removal, in the dialog: note `Hotkey Output`'s `uuid` in `branchOutputPrograms.json`. Open its dialog from its Source cell, set Resolution to "Half of canvas (50%)" without OK, and remove `Hotkey Output` from the dock with Yes as M11 does: OBS's unsaved-changes prompt appears. Keep it open until `Removed Program Output 'Hotkey Output'` is logged; `GetHotkeyList` then lists no name ending in its `uuid`. Choose "Save": `GetHotkeyList` still lists none of its names, and Settings → Hotkeys has none of its items, while `Program 1`'s 15 keep their keys. Do not judge by `Hotkey Output: Program Output updated`: whether Save logs it depends on the OBS version and timing.
 
 Afterwards turn `Program 1`'s Streaming, Replay Buffer, and Automatic File Splitting off and its recording format back to its value before M12 through obs-websocket, stop the receiver, and make sure that `Program 1` is the only Program Output.

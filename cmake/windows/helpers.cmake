@@ -26,15 +26,30 @@ function(set_target_properties_plugin target)
 
   set_target_properties(${target} PROPERTIES VERSION 0 SOVERSION ${PLUGIN_VERSION})
 
+  # Components: plugin is the plugin folder layout of OBS 33+, plugin-legacy the obs-plugins layout of OBS 30.1-32.x.
   install(
     TARGETS ${target}
+    COMPONENT plugin
+    LIBRARY DESTINATION ${target})
+
+  install(
+    TARGETS ${target}
+    COMPONENT plugin-legacy
     RUNTIME DESTINATION bin/64bit
     LIBRARY DESTINATION obs-plugins/64bit)
 
   install(
     FILES "$<TARGET_PDB_FILE:${target}>"
     CONFIGURATIONS RelWithDebInfo Debug Release
+    DESTINATION ${target}
+    COMPONENT plugin
+    OPTIONAL)
+
+  install(
+    FILES "$<TARGET_PDB_FILE:${target}>"
+    CONFIGURATIONS RelWithDebInfo Debug Release
     DESTINATION obs-plugins/64bit
+    COMPONENT plugin-legacy
     OPTIONAL)
 
   if(OBS_BUILD_DIR)
@@ -93,8 +108,15 @@ function(target_install_resources target)
 
     install(
       DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/data/"
+      DESTINATION ${target}/data
+      USE_SOURCE_PERMISSIONS
+      COMPONENT plugin)
+
+    install(
+      DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/data/"
       DESTINATION data/obs-plugins/${target}
-      USE_SOURCE_PERMISSIONS)
+      USE_SOURCE_PERMISSIONS
+      COMPONENT plugin-legacy)
 
     if(OBS_BUILD_DIR)
       add_custom_command(
@@ -115,8 +137,13 @@ function(target_add_resource target resource)
 
   install(
     FILES "${resource}"
+    DESTINATION ${target}/data
+    COMPONENT plugin)
+
+  install(
+    FILES "${resource}"
     DESTINATION data/obs-plugins/${target}
-    COMPONENT Runtime)
+    COMPONENT plugin-legacy)
 
   if(OBS_BUILD_DIR)
     add_custom_command(
