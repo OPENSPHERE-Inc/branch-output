@@ -39,7 +39,7 @@ This file provides a brief overview for AI agents. For detailed project document
 2. All user-facing strings must be localized in **all** `data/locale/*.ini` files
 3. Thread safety required — use mutexes for shared state, `Qt::QueuedConnection` for UI updates
 4. Code style enforced by `.clang-format` (120 columns, 4-space indent, C++17)
-5. No automated tests — manual testing in OBS Studio required
+5. No automated tests — manual testing in OBS Studio required (see [TESTING.md](TESTING.md))
 
 ## Codex Instructions
 
