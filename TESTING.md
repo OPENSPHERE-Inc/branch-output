@@ -12,16 +12,24 @@ that it can affect.
 - Verify Studio Mode compatibility: Branch Output filters ignore studio mode's program and output
   from preview, while a Program Output outputs the Program side, not the Preview.
 - Verify that enabling and then disabling the Branch Output filter does not cause a crash.
-- Verify that shutting down OBS does not crash when the Branch Output filter is inactive or active, respectively.
-- Verify that switching scene collections does not crash when the Branch Output filter is inactive or active, respectively.
+- Verify that shutting down OBS does not crash when the Branch Output filter is inactive or active,
+  respectively.
+- Verify that switching scene collections does not crash when the Branch Output filter is inactive
+  or active, respectively.
 - Verify that a filter created with obs-websocket's `CreateSourceFilter` starts its outputs, and
   that removing it with `RemoveSourceFilter` does not crash and removes its status dock rows.
 - Verify that no memory leaks are logged on OBS shutdown.
 - Verify that mutex does not cause deadlocks.
-- Verify that blanking mode does not leak video or audio unintentionally — when the source is not visible in the main output (Program) and blanking is enabled, the Branch Output must emit a black frame (no source imagery). If audio muting is also enabled, all audio tracks (including master track) must be silenced.
-- Verify that Individual interlock mode correctly starts/stops each output type independently following its OBS counterpart.
-- Verify that per-output checkboxes in the Status Dock correctly enable/disable individual outputs in all interlock modes.
-- Verify that per-output hotkeys toggle the correct output and that the Status Dock checkboxes sync immediately.
+- Verify that blanking mode does not leak video or audio unintentionally.
+  - When the source is not visible in the main output (Program) and blanking is enabled, the
+    Branch Output must emit a black frame (no source imagery).
+  - If audio muting is also enabled, all audio tracks (including master track) must be silenced.
+- Verify that Individual interlock mode correctly starts/stops each output type independently
+  following its OBS counterpart.
+- Verify that per-output checkboxes in the Status Dock correctly enable/disable individual outputs
+  in all interlock modes.
+- Verify that per-output hotkeys toggle the correct output and that the Status Dock checkboxes
+  sync immediately.
 - Verify that sorting the Status Dock by the Filter or Source column, in either order, lists the
   rows of one filter or Program Output as Streaming 1 … Streaming 8, Recording, and Replay Buffer.
   - The order holds whatever column was sorted before, including the Output column in ascending
@@ -98,12 +106,17 @@ that it can affect.
         and the recording that starts at the restart goes to the new path.
     - For a collapse or a return within the wait, a missing line or a check above that does not
       hold is a failure, not a reason to try again.
-- Verify that video cropping (both relative and absolute modes) produces the correct output resolution and content.
-- Verify that the crop preview rectangle displays correctly and is hidden when the properties dialog closes.
-- Verify that turning an output type off, applying, and turning it back on keeps its hotkey assignments, and that they survive an OBS restart.
-- Verify that renaming the filter keeps its hotkey assignments and renders the new name in the hotkey descriptions.
+- Verify that video cropping (both relative and absolute modes) produces the correct output
+  resolution and content.
+- Verify that the crop preview rectangle displays correctly and is hidden when the properties
+  dialog closes.
+- Verify that turning an output type off, applying, and turning it back on keeps its hotkey
+  assignments, and that they survive an OBS restart.
+- Verify that renaming the filter keeps its hotkey assignments and renders the new name in the
+  hotkey descriptions.
 - Verify that deleting the filter and undoing the deletion restores its hotkey assignments.
-- Verify that hotkey assignments are restored in normal mode after OBS has been started and shut down in safe mode.
+- Verify that hotkey assignments are restored in normal mode after OBS has been started and shut
+  down in safe mode.
 - Verify on OBS 30.1 / 30.2, for both a filter and a Program Output, that an assignment of an output
   type that is turned off survives a scene collection duplication: after turning that output type on
   in the duplicate, the assignment is still there, and it survives an OBS restart.
@@ -113,9 +126,9 @@ that it can affect.
 - Verify on OBS 30.1–32.x that, while the replay buffer is running, Settings → Hotkeys shows no
   "Save Replay" entry under the filter or Program Output name, and that the output's own
   `Save '<name>' Replay Buffer` hotkey saves a replay.
-- Verify that adding a Program Output ("+" → Program), configuring it, renaming and removing it from
-  the row menu, and toggling its enable checkbox do not crash, and that Program Outputs are restored
-  after an OBS restart and after switching profiles away and back.
+- Verify that adding a Program Output ("+" → Program), configuring it, renaming and removing it
+  from the row menu, and toggling its enable checkbox do not crash, and that Program Outputs are
+  restored after an OBS restart and after switching profiles away and back.
 - Verify that switching scene collections or profiles, or shutting down OBS, while a Program Output
   is streaming, recording, or running the replay buffer does not crash and logs no leaks.
 - Verify that a Program Output outputs the Program side in Studio Mode, and that transitions appear
@@ -125,6 +138,10 @@ that it can affect.
 - Verify that a Program Output chooses the direct path and the proxy path as expected
   (`Video path: direct` / `Video path: proxy` in the log), and that OBS's own streaming and
   recording are unaffected.
+  - `Video path: direct`: no crop, an output resolution equal to OBS's output resolution, and,
+    when OBS scales its output, the same downscale filter.
+  - `Video path: proxy`: a crop that leaves out part of the canvas, another output resolution, or
+    another downscale filter while OBS scales its output.
 - Verify that a Program Output's custom audio sources and multitrack audio work, including when a
   custom audio source disappears after a scene collection switch.
 - Verify that Program Output hotkeys can be assigned, survive an OBS restart and a profile round
@@ -150,7 +167,19 @@ that it can affect.
     when the dock is shown again.
 - Verify that turning an output type on and applying while the filter is disabled shows its row in
   the status dock at once.
-- Verify the two Windows packages and their installers, built with `build.ps1 -installer`.
+- Verify the two Windows packages and their installers.
+  - Build the install trees with `build.ps1`, and compile the two installers unsigned as the
+    installer note in the Windows section of `CLAUDE.md` describes; `build.ps1 -installer` and
+    `Package-Windows.ps1 -BuildInstaller` run the sign tool, which waits for its PIN.
+  - Take the two zips from the CI build artifacts of the commit under test, or make them with
+    `.github/scripts/Build-Windows.ps1` followed by `.github/scripts/Package-Windows.ps1`;
+    `build.ps1` makes no zip.
+  - In these items, the OBS folder is the folder that `HKLM32\SOFTWARE\OBS Studio` gives
+    (`TryGetObsDir()` in `cmake/windows/resources/installer-Windows.iss.in`), and the previous
+    installation is the folder in `Inno Setup: App Path` of the `<AppId>_is1` uninstall key under
+    `HKLM32` (`TryGetPreviousAppDir()`).
+  - The Remaining Files page appears after the installation only when files of the other package
+    or of the previous installation remain (`ShowRemainingFiles()`).
   - The installer of the package for OBS 33 or later puts the plugin in
     `C:\ProgramData\obs-studio\plugins\osi-branch-output\`, and OBS 33 or later loads it without
     the Legacy label in Tools → Plugin Manager.
@@ -180,6 +209,10 @@ that it can affect.
   - Updating an installation of an earlier version in portable OBS with the installer of the
     package for OBS 33 or later shows the note on portable OBS in the message box and on the Ready
     page.
+    - The installer takes the previous installation for portable OBS when its folder differs
+      from the OBS folder, the OBS folder is unknown, or the folder holds `portable_mode`,
+      `obs_portable_mode`, `portable_mode.txt`, or `obs_portable_mode.txt`
+      (`MayBePortableObsDir()`).
     - Cancel in that message box exits Setup without opening Installed apps.
     - After answering No and installing, the files in that folder remain, and the Remaining Files
       page lists them with the note to keep them while that portable OBS uses the plugin.
@@ -188,7 +221,8 @@ that it can affect.
   - The installers remove the known files of the other package that its zip left.
     - The installer of the package for OBS 33 or later removes
       `obs-plugins\64bit\osi-branch-output.*` and `data\obs-plugins\osi-branch-output\` in the OBS
-      folder.
+      folder, and removes nothing when `HKLM32\SOFTWARE\OBS Studio` has no value; such files in
+      another folder, such as portable OBS, stay.
     - The installer of the package for OBS 30.1–32.x removes
       `C:\ProgramData\obs-studio\plugins\osi-branch-output\`.
   - Installing the package for OBS 33 or later on OBS 32.x or earlier, or the package for OBS

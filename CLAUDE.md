@@ -107,8 +107,12 @@ cmake --install build_x64 --component plugin-legacy --prefix release/Package-obs
   `push.yaml` match.
 - Both installers come from `cmake/windows/resources/installer-Windows.iss.in`; the ISCC define
   `/DLegacy` selects the package for OBS 30.1–32.x.
-  - The template signs with `SignTool=default`. To compile an installer only to check it, use a
-    copy without that line; otherwise the sign tool runs and waits for its PIN.
+  - The template signs with `SignTool=default`, so `build.ps1 -installer` and
+    `Package-Windows.ps1 -BuildInstaller` run the sign tool, which waits for its PIN.
+  - To compile an installer only to check it, copy `build_x64/installer-Windows.generated.iss`,
+    which `configure_file()` generates from the template, to another name in `build_x64/` (its
+    `Source` paths are relative to that folder), remove that line from the copy, and pass the
+    copy to `iscc` with the arguments `build.ps1` uses.
 - CI builds the zips only; the release installers are built locally with `build.ps1 -installer`.
 
 ---
@@ -420,6 +424,9 @@ cmake --install build_x64 --component plugin-legacy --prefix release/Package-obs
     thread that may process no events. Hand the work to the UI thread with
     `QMetaObject::invokeMethod(this, ...)`.
   - Only `syncIntervalTimer()` creates, starts, and stops the interval timer.
+    `addCallback()` / `removeCallback()` write `intervalTimerWanted` and then call it through
+    `QMetaObject::invokeMethod(this, ..., Qt::AutoConnection)`, not `Qt::QueuedConnection`, so
+    that a removal on the UI thread stops the timer at once.
   - In `destroyCallback()`, read no member after `deleteLater()`, because the UI thread may delete
     the object at once.
 - **Private sources** are intentionally excluded for filters: a filter whose parent is private
@@ -435,9 +442,15 @@ cmake --install build_x64 --component plugin-legacy --prefix release/Package-obs
     `startOutput()` / `stopOutput()` directly.
     - `restartOutput()` stops the outputs gracefully, and defers the restart while a reconnecting
       slot is within `RECONNECT_ATTEMPTING_TIMEOUT_NS` of its latest "reconnect" signal.
-    - A tick that defers a restart reads `activeSettings` (the snapshot the running outputs were
-      built from), not the applied snapshot, and skips the work the restart would undo. A new step
-      in `onIntervalTimerTimeout()` decides the same for itself.
+    - A tick that defers a settings change restart reads `activeSettings` (the snapshot the running
+      outputs were built from), not the applied snapshot, and skips the individual starts, the
+      suspension of the recording for a collapsed source, and the re-creation of a suspended
+      recording; a new step in `onIntervalTimerTimeout()` decides the same for itself.
+    - While only a source resolution change waits, the tick reads the applied snapshot and the
+      individual starts still run, because they come before the resolution check; the restart
+      stops them.
+    - A tick that defers a restart still runs the input availability check (`isInputAvailable()`)
+      and `evaluateBlanking()`; do not return early before them while a restart waits (see #274).
   - Output start and the output / encoder / service settings built for it read
     `appliedSettings.get()`, because the live settings hold unapplied edits of the properties
     dialog.
