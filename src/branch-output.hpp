@@ -31,6 +31,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include "UI/output-status-dock.hpp"
 #include "audio/audio-capture.hpp"
 #include "video/crop-rect-preview-renderer.hpp"
+#include "locking.hpp"
 #include "utils.hpp"
 
 #define FILTER_ID "osi_branch_output"
@@ -38,14 +39,6 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #define TASK_INTERVAL_MS 1000
 #define HOTKEY_BINDINGS_KEY "hotkey_bindings"
 #define RECENTLY_SETTINGS_JSON_NAME "recently.json"
-
-// Defined in plugin-main.cpp. Guards plugin-wide state shared across filter instances:
-// - Serializes OBS global API calls (obs_view, obs_encoder, obs_output creation/destruction)
-// - Protects BranchOutputFilter instance lists and cross-instance coordination
-// - Prevents concurrent infrastructure setup/teardown across multiple filter instances
-// Lock ordering: pluginMutex -> outputMutex -> audioMutex -> AppliedSettings::mutex (leaf)
-// All four mutexes are recursive — safe to re-lock from the same thread.
-extern pthread_mutex_t pluginMutex;
 
 // Defined in plugin-main.cpp. Returns nullptr while the status dock does not exist.
 BranchOutputStatusDock *loadStatusDock();
@@ -177,9 +170,6 @@ protected:
     CropRectPreviewRenderer cropPreview;
 
     // Audio context
-    // Lock ordering: always acquire in order pluginMutex -> outputMutex -> audioMutex ->
-    // AppliedSettings::mutex.
-    // Never acquire a higher-order lock while holding a lower-order one.
     pthread_mutex_t audioMutex; // Recursive mutex — protects audios[] capture pointers against audioFilterCallback
     BranchOutputAudioContext audios[MAX_AUDIO_MIXES];
 
@@ -205,7 +195,11 @@ protected:
     std::atomic<uint64_t> replayBufferStartCount{0};
 
     // Streaming context
-    pthread_mutex_t outputMutex; // Recursive mutex — safe to re-lock from same thread
+    // Lock order: outputMutex -> audioMutex -> AppliedSettings::mutex (leaf). The libobs hotkey mutex
+    // is outside this order: libobs takes it under outputMutex (the last release of an output, encoder
+    // or service, and replay_buffer creation on OBS 30.1-32.x), and hotkey callbacks take outputMutex
+    // under it (issue #183).
+    OutputMutex outputMutex;
     BranchOutputStreamingContext streamings[MAX_SERVICES];
 
     // One bit per output type: recordingActive || recordingPending, replayBufferActive and
@@ -404,7 +398,7 @@ protected:
     // createdOutput must be empty. It receives the output this call creates; once every lock is
     // released, the caller passes it to unregisterReplayBufferOutputHotkey().
     void createAndStartReplayBuffer(obs_data_t *settings, OBSWeakOutputAutoRelease &createdOutput);
-    // Caller must not hold pluginMutex, outputMutex, audioMutex or AppliedSettings::mutex.
+    // Caller must not hold outputMutex, audioMutex or AppliedSettings::mutex.
     void unregisterReplayBufferOutputHotkey(obs_weak_output_t *output);
     void stopReplayBufferOutput();
     obs_data_t *createReplayBufferSettings(obs_data_t *settings);

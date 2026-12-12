@@ -27,6 +27,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 #include "plugin-support.h"
 #include "branch-output.hpp"
+#include "locking.hpp"
 #include "utils.hpp"
 
 static bool recordingFormatAcceptsEncoder(const QString &name, const char *recFormat, const char *encoderId)
@@ -140,6 +141,8 @@ bool BranchOutput::validateRecordingFormat(obs_data_t *settings)
 
 void BranchOutput::createAndStartRecordingOutput(obs_data_t *settings)
 {
+    checkUiThread(__func__);
+
     if (!videoEncoder) {
         return;
     }
@@ -214,9 +217,10 @@ void BranchOutput::createAndStartRecordingOutput(obs_data_t *settings)
 
 void BranchOutput::stopRecordingOutput(bool pending)
 {
-    pthread_mutex_lock(&outputMutex);
+    checkUiOrDestroyThread(__func__);
+
     {
-        OBSMutexAutoUnlock locked(&outputMutex);
+        OutputLock locked(outputMutex);
 
         if (recordingOutput) {
             if (recordingActive) {
@@ -242,14 +246,15 @@ void BranchOutput::stopRecordingOutput(bool pending)
 
 void BranchOutput::restartRecordingOutput()
 {
+    checkUiThread(__func__);
+
     // FIXME: Holding outputMutex across the stop / start below can deadlock with a script proc on
     // the graphics thread. Release it before stopping; see
     // https://github.com/OPENSPHERE-Inc/branch-output/issues/195. onIntervalTimerTimeout() already
     // holds outputMutex (recursive) when calling this function, so unlocking only here leaves the
     // caller's lock count nonzero and does not close the deadlock.
-    pthread_mutex_lock(&outputMutex);
     {
-        OBSMutexAutoUnlock locked(&outputMutex);
+        OutputLock locked(outputMutex);
 
         if (recordingActive && recordingOutput) {
             // Re-create recording settings with current override values
@@ -314,9 +319,8 @@ bool BranchOutput::hasRecordingWrittenSinceStart()
 
 bool BranchOutput::canSplitRecording()
 {
-    pthread_mutex_lock(&outputMutex);
     {
-        OBSMutexAutoUnlock locked(&outputMutex);
+        OutputLock locked(outputMutex);
 
         // A split requested before the first packet corrupts the file, and one left unconsumed by
         // a stopped or restarting output carries over into its next run.
@@ -329,9 +333,8 @@ bool BranchOutput::splitRecording()
 {
     OBSOutputAutoRelease recordingOutputRef;
 
-    pthread_mutex_lock(&outputMutex);
     {
-        OBSMutexAutoUnlock locked(&outputMutex);
+        OutputLock locked(outputMutex);
 
         if (!canSplitRecording()) {
             return false;
@@ -381,9 +384,8 @@ void BranchOutput::updateRecordingFormatAndSplit(obs_output_t *output, const QSt
 
 bool BranchOutput::pauseRecording()
 {
-    pthread_mutex_lock(&outputMutex);
     {
-        OBSMutexAutoUnlock locked(&outputMutex);
+        OutputLock locked(outputMutex);
 
         if (!recordingActive || !recordingOutput || countActiveStreamings() > 0) {
             // Can't pause when some streamings are active
@@ -402,9 +404,8 @@ bool BranchOutput::pauseRecording()
 
 bool BranchOutput::unpauseRecording()
 {
-    pthread_mutex_lock(&outputMutex);
     {
-        OBSMutexAutoUnlock locked(&outputMutex);
+        OutputLock locked(outputMutex);
 
         if (!recordingActive || !recordingOutput) {
             return false;
@@ -423,9 +424,8 @@ bool BranchOutput::unpauseRecording()
 
 bool BranchOutput::addChapterToRecording(QString chapterName)
 {
-    pthread_mutex_lock(&outputMutex);
     {
-        OBSMutexAutoUnlock locked(&outputMutex);
+        OutputLock locked(outputMutex);
 
         if (!addChapterToRecordingEnabled || !recordingActive || !recordingOutput) {
             return false;
@@ -460,9 +460,8 @@ void BranchOutput::onOverrideRecordingFilenameFormat(void *data, calldata_t *cd)
     OBSOutputAutoRelease recordingOutputRef;
     QString resolvedOverride;
 
-    pthread_mutex_lock(&filter->outputMutex);
     {
-        OBSMutexAutoUnlock locked(&filter->outputMutex);
+        OutputLock locked(filter->outputMutex);
 
         if (!format || !format[0]) {
             // Empty format -> clear override (revert to filter settings)
@@ -528,31 +527,25 @@ bool BranchOutput::createAndStartRecordingOutputChecked(obs_data_t *settings)
 
 bool BranchOutput::startRecordingIndividual(obs_data_t *applied)
 {
-    pthread_mutex_lock(&pluginMutex);
     {
-        OBSMutexAutoUnlock pluginLocked(&pluginMutex);
+        OutputLock locked(outputMutex);
 
-        pthread_mutex_lock(&outputMutex);
-        {
-            OBSMutexAutoUnlock outputLocked(&outputMutex);
-
-            if (!validateRecordingFormat(applied)) {
-                return false;
-            }
-
-            // ensureInfrastructure() may fail gracefully if the source is collapsed
-            // (calculateCrop returns nullopt). This is acceptable — the interval timer
-            // will retry on the next tick when the source becomes available.
-            if (!ensureInfrastructure(applied)) {
-                return false;
-            }
-
-            bool started = createAndStartRecordingOutputChecked(applied);
-            if (!started) {
-                releaseInfrastructureIfIdle();
-            }
-            return started;
+        if (!validateRecordingFormat(applied)) {
+            return false;
         }
+
+        // ensureInfrastructure() may fail gracefully if the source is collapsed
+        // (calculateCrop returns nullopt). This is acceptable — the interval timer
+        // will retry on the next tick when the source becomes available.
+        if (!ensureInfrastructure(applied)) {
+            return false;
+        }
+
+        bool started = createAndStartRecordingOutputChecked(applied);
+        if (!started) {
+            releaseInfrastructureIfIdle();
+        }
+        return started;
     }
 }
 
@@ -560,25 +553,19 @@ bool BranchOutput::stopRecordingIndividual()
 {
     bool wasActive = false;
 
-    pthread_mutex_lock(&pluginMutex);
     {
-        OBSMutexAutoUnlock pluginLocked(&pluginMutex);
+        OutputLock locked(outputMutex);
 
-        pthread_mutex_lock(&outputMutex);
-        {
-            OBSMutexAutoUnlock outputLocked(&outputMutex);
+        // Read shared state under lock to avoid data race on non-atomic booleans.
+        wasActive = recordingActive || recordingPending;
 
-            // Read shared state under lock to avoid data race on non-atomic booleans.
-            wasActive = recordingActive || recordingPending;
-
-            // stopRecordingOutput() clears recordingPending and recordingActive.
-            // If recording was in pending state (source collapsed), this simply clears the
-            // pending flag. releaseInfrastructureIfIdle() will then release shared resources
-            // if no other outputs are active. Re-enabling recording later will go through
-            // ensureInfrastructure() which will retry from a clean state.
-            stopRecordingOutput();
-            releaseInfrastructureIfIdle();
-        }
+        // stopRecordingOutput() clears recordingPending and recordingActive.
+        // If recording was in pending state (source collapsed), this simply clears the
+        // pending flag. releaseInfrastructureIfIdle() will then release shared resources
+        // if no other outputs are active. Re-enabling recording later will go through
+        // ensureInfrastructure() which will retry from a clean state.
+        stopRecordingOutput();
+        releaseInfrastructureIfIdle();
     }
     return wasActive;
 }

@@ -23,6 +23,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 #include "plugin-support.h"
 #include "branch-output.hpp"
+#include "locking.hpp"
 #include "utils.hpp"
 
 #define FTL_PROTOCOL "ftl"
@@ -77,6 +78,8 @@ obs_data_t *BranchOutput::createStreamingSettings(obs_data_t *settings, size_t i
 
 bool BranchOutput::createStreamingOutput(obs_data_t *settings, size_t index)
 {
+    checkUiThread(__func__);
+
     if (!isStreamingEnabled(settings, index)) {
         return false;
     }
@@ -119,6 +122,8 @@ bool BranchOutput::createStreamingOutput(obs_data_t *settings, size_t index)
 
 void BranchOutput::startStreamingOutput(size_t index)
 {
+    checkUiThread(__func__);
+
     if (!streamings[index].output) {
         return;
     }
@@ -233,6 +238,8 @@ void BranchOutput::startStreamingOutput(size_t index)
 
 void BranchOutput::stopStreamingOutput(size_t index)
 {
+    checkUiOrDestroyThread(__func__);
+
     if (streamings[index].output && streamings[index].active) {
         releaseInputShowing();
         obs_output_stop(streamings[index].output);
@@ -258,9 +265,10 @@ void BranchOutput::stopStreamingOutput(size_t index)
 
 void BranchOutput::reconnectStreamingOutput(size_t index)
 {
-    pthread_mutex_lock(&outputMutex);
+    checkUiThread(__func__);
+
     {
-        OBSMutexAutoUnlock locked(&outputMutex);
+        OutputLock locked(outputMutex);
 
         if (streamings[index].active) {
             obs_output_stop(streamings[index].output);
@@ -331,9 +339,8 @@ bool BranchOutput::someStreamingsStarting()
 
 bool BranchOutput::someStreamingsAwaitingReconnectTimeout()
 {
-    pthread_mutex_lock(&outputMutex);
     {
-        OBSMutexAutoUnlock locked(&outputMutex);
+        OutputLock locked(outputMutex);
 
         for (size_t i = 0; i < MAX_SERVICES; i++) {
             if (streamings[i].active && streamings[i].output && obs_output_reconnecting(streamings[i].output) &&
@@ -448,22 +455,16 @@ bool BranchOutput::stopAllStreamingOutputsGracefully()
 
 bool BranchOutput::startStreamingIndividual(obs_data_t *applied)
 {
-    pthread_mutex_lock(&pluginMutex);
     {
-        OBSMutexAutoUnlock pluginLocked(&pluginMutex);
+        OutputLock locked(outputMutex);
 
-        pthread_mutex_lock(&outputMutex);
-        {
-            OBSMutexAutoUnlock outputLocked(&outputMutex);
+        if (!ensureInfrastructure(applied)) {
+            return false;
+        }
 
-            if (!ensureInfrastructure(applied)) {
-                return false;
-            }
-
-            if (!createAndStartStreamingOutputs(applied)) {
-                releaseInfrastructureIfIdle();
-                return false;
-            }
+        if (!createAndStartStreamingOutputs(applied)) {
+            releaseInfrastructureIfIdle();
+            return false;
         }
     }
     return true;
@@ -471,61 +472,49 @@ bool BranchOutput::startStreamingIndividual(obs_data_t *applied)
 
 bool BranchOutput::stopStreamingIndividual()
 {
-    pthread_mutex_lock(&pluginMutex);
     {
-        OBSMutexAutoUnlock pluginLocked(&pluginMutex);
+        OutputLock locked(outputMutex);
 
-        pthread_mutex_lock(&outputMutex);
-        {
-            OBSMutexAutoUnlock outputLocked(&outputMutex);
+        streamingIndividualStopping = true;
 
-            streamingIndividualStopping = true;
-
-            if (!stopAllStreamingOutputsGracefully()) {
-                return true;
-            }
-
-            streamingIndividualStopping = false;
-
-            releaseInfrastructureIfIdle();
+        if (!stopAllStreamingOutputsGracefully()) {
+            return true;
         }
+
+        streamingIndividualStopping = false;
+
+        releaseInfrastructureIfIdle();
     }
     return true;
 }
 
 bool BranchOutput::startSingleStreamingIndividual(obs_data_t *applied, size_t index)
 {
-    pthread_mutex_lock(&pluginMutex);
     {
-        OBSMutexAutoUnlock pluginLocked(&pluginMutex);
+        OutputLock locked(outputMutex);
 
-        pthread_mutex_lock(&outputMutex);
-        {
-            OBSMutexAutoUnlock outputLocked(&outputMutex);
+        if (!ensureInfrastructure(applied)) {
+            return false;
+        }
 
-            if (!ensureInfrastructure(applied)) {
-                return false;
-            }
+        if (!isStreamingGroupEnabled(applied) || !isStreamingEnabled(applied, index)) {
+            releaseInfrastructureIfIdle();
+            return false;
+        }
 
-            if (!isStreamingGroupEnabled(applied) || !isStreamingEnabled(applied, index)) {
-                releaseInfrastructureIfIdle();
-                return false;
-            }
+        if (streamings[index].active) {
+            return false;
+        }
 
-            if (streamings[index].active) {
-                return false;
-            }
+        if (!streamings[index].output) {
+            createStreamingOutput(applied, index);
+        }
 
-            if (!streamings[index].output) {
-                createStreamingOutput(applied, index);
-            }
+        startStreamingOutput(index);
 
-            startStreamingOutput(index);
-
-            if (!streamings[index].active) {
-                releaseInfrastructureIfIdle();
-                return false;
-            }
+        if (!streamings[index].active) {
+            releaseInfrastructureIfIdle();
+            return false;
         }
     }
     return true;
@@ -536,20 +525,14 @@ bool BranchOutput::startSingleStreamingIndividual(obs_data_t *applied, size_t in
 // was taken during the current tick via `anyStopped |= stopSingleStreamingIndividual(i)`.
 bool BranchOutput::stopSingleStreamingIndividual(size_t index)
 {
-    pthread_mutex_lock(&pluginMutex);
     {
-        OBSMutexAutoUnlock pluginLocked(&pluginMutex);
+        OutputLock locked(outputMutex);
 
-        pthread_mutex_lock(&outputMutex);
-        {
-            OBSMutexAutoUnlock outputLocked(&outputMutex);
-
-            if (!stopSingleStreamingOutputGracefully(index)) {
-                return true; // reconnecting, will retry next tick
-            }
-
-            releaseInfrastructureIfIdle();
+        if (!stopSingleStreamingOutputGracefully(index)) {
+            return true; // reconnecting, will retry next tick
         }
+
+        releaseInfrastructureIfIdle();
     }
     return true;
 }

@@ -141,13 +141,11 @@ BranchOutput::BranchOutput(obs_data_t *settings, obs_source_t *source, QObject *
 
     contextWeak = obs_source_get_weak_source(source);
 
-    pthread_mutex_init_recursive(&outputMutex);
     pthread_mutex_init_recursive(&audioMutex);
 }
 
 BranchOutput::~BranchOutput()
 {
-    pthread_mutex_destroy(&outputMutex);
     pthread_mutex_destroy(&audioMutex);
 }
 
@@ -271,9 +269,8 @@ void BranchOutput::AppliedSettings::replace(obs_data_t *settings)
 {
     OBSDataAutoRelease copy = duplicateSettings(settings);
 
-    pthread_mutex_lock(&mutex);
     {
-        OBSMutexAutoUnlock locked(&mutex);
+        MutexLock locked(&mutex);
         std::swap(data, copy);
     }
     // "copy" now holds the previous snapshot and is released outside the lock.
@@ -281,8 +278,7 @@ void BranchOutput::AppliedSettings::replace(obs_data_t *settings)
 
 OBSDataAutoRelease BranchOutput::AppliedSettings::get()
 {
-    pthread_mutex_lock(&mutex);
-    OBSMutexAutoUnlock locked(&mutex);
+    MutexLock locked(&mutex);
 
     obs_data_addref(data);
     return OBSDataAutoRelease(data.Get());
@@ -294,6 +290,8 @@ OBSDataAutoRelease BranchOutput::AppliedSettings::get()
 // so that the next call can retry from a clean state.
 bool BranchOutput::ensureInfrastructure(obs_data_t *settings)
 {
+    checkUiThread(__func__);
+
     // FIXME: obs_reset_video() frees the mix of videoOutput (the view's, or the main mix on the direct
     // path) while no encoder is connected (an output still connecting or reconnecting), leaving videoOutput
     // and the encoder dangling. Only a Program Output detects a reset, and only one that changed the video
@@ -586,9 +584,8 @@ void BranchOutput::startOutput(obs_data_t *settings, int interlockType)
 
     OBSWeakOutputAutoRelease createdReplayBuffer;
 
-    pthread_mutex_lock(&outputMutex);
     {
-        OBSMutexAutoUnlock locked(&outputMutex);
+        OutputLock locked(outputMutex);
 
         // Abort if outputs already active
         if (countActiveStreamings() > 0 || recordingActive || replayBufferActive) {
@@ -739,14 +736,15 @@ void BranchOutput::loadRecently(obs_data_t *settings, bool inheritCrop)
 // Releases shared infrastructure (view, encoders, audio) if all outputs are idle.
 void BranchOutput::releaseInfrastructureIfIdle()
 {
+    checkUiOrDestroyThread(__func__);
+
     // Only release if all outputs are stopped
     if (countActiveStreamings() > 0 || recordingActive || recordingPending || replayBufferActive) {
         return;
     }
 
-    pthread_mutex_lock(&audioMutex);
     {
-        OBSMutexAutoUnlock audioLocked(&audioMutex);
+        MutexLock audioLocked(&audioMutex);
 
         for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
             auto audioContext = &audios[i];
@@ -798,9 +796,8 @@ void BranchOutput::releaseInfrastructureIfIdle()
 
 void BranchOutput::stopOutput()
 {
-    pthread_mutex_lock(&outputMutex);
     {
-        OBSMutexAutoUnlock locked(&outputMutex);
+        OutputLock locked(outputMutex);
 
         stopRecordingOutput();
         stopReplayBufferOutput();
@@ -922,29 +919,23 @@ void BranchOutput::onRunningOutputsChanged(obs_weak_source_t *weak)
 void BranchOutput::restartOutput(int interlockType)
 {
     if (countActiveStreamings() > 0 || recordingActive || recordingPending || replayBufferActive) {
-        pthread_mutex_lock(&pluginMutex);
         {
-            OBSMutexAutoUnlock pluginLocked(&pluginMutex);
+            OutputLock outputLocked(outputMutex);
 
-            pthread_mutex_lock(&outputMutex);
-            {
-                OBSMutexAutoUnlock outputLocked(&outputMutex);
-
-                if (someStreamingsAwaitingReconnectTimeout()) {
-                    return;
-                }
-
-                // Latch "stopping" so that the graceful stop below stops the reconnecting slots in this tick.
-                for (size_t i = 0; i < MAX_SERVICES; i++) {
-                    if (streamings[i].active && streamings[i].output && obs_output_reconnecting(streamings[i].output)) {
-                        streamings[i].stopping = true;
-                    }
-                }
-
-                // FIXME: obs_output_stop() on a reconnecting slot can join its connect thread, blocking the UI
-                // thread under these locks, as in onIntervalTimerTimeout(). Needs a bounded / non-joining stop.
-                stopOutputGracefully();
+            if (someStreamingsAwaitingReconnectTimeout()) {
+                return;
             }
+
+            // Latch "stopping" so that the graceful stop below stops the reconnecting slots in this tick.
+            for (size_t i = 0; i < MAX_SERVICES; i++) {
+                if (streamings[i].active && streamings[i].output && obs_output_reconnecting(streamings[i].output)) {
+                    streamings[i].stopping = true;
+                }
+            }
+
+            // FIXME: obs_output_stop() on a reconnecting slot can join its connect thread, blocking the UI
+            // thread under outputMutex, as in onIntervalTimerTimeout(). Needs a bounded / non-joining stop.
+            stopOutputGracefully();
         }
         if (outputGracefullyStopping) {
             return;
@@ -959,9 +950,8 @@ void BranchOutput::restartOutput(int interlockType)
 
 void BranchOutput::setAudioCapturesActive(bool active)
 {
-    pthread_mutex_lock(&audioMutex);
     {
-        OBSMutexAutoUnlock locked(&audioMutex);
+        MutexLock locked(&audioMutex);
 
         for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
             auto audioContext = &audios[i];
@@ -1086,9 +1076,8 @@ void BranchOutput::onIntervalTimerTimeout()
             // Must run before anything below reuses the infrastructure. The stop is graceful because a
             // streaming slot is usually reconnecting here; a later idle tick rebuilds the infrastructure.
             bool videoInputOutdated;
-            pthread_mutex_lock(&outputMutex);
             {
-                OBSMutexAutoUnlock outputLocked(&outputMutex);
+                OutputLock outputLocked(outputMutex);
                 videoInputOutdated = isVideoInputOutdated();
             }
             if (videoInputOutdated) {
@@ -1121,9 +1110,8 @@ void BranchOutput::onIntervalTimerTimeout()
             // infrastructure, which leaves activeSettings at the snapshot it was built from.
             OBSData builtSettings;
             bool settingsChanged;
-            pthread_mutex_lock(&outputMutex);
             {
-                OBSMutexAutoUnlock outputLocked(&outputMutex);
+                OutputLock outputLocked(outputMutex);
                 builtSettings = activeSettings;
                 settingsChanged = builtSettings.Get() != applied.Get();
             }
@@ -1350,9 +1338,8 @@ void BranchOutput::onIntervalTimerTimeout()
                         // If the output has not yet been created.
                         // Create and start recording when recording output was pending.
                         obs_log(LOG_INFO, "%s: Attempting resume the recording output", qUtf8Printable(name));
-                        pthread_mutex_lock(&outputMutex);
                         {
-                            OBSMutexAutoUnlock outputLocked(&outputMutex);
+                            OutputLock outputLocked(outputMutex);
                             createAndStartRecordingOutput(settings);
                         }
                         return;
@@ -1367,9 +1354,8 @@ void BranchOutput::onIntervalTimerTimeout()
             OBSOutputAutoRelease splitOutputRef;
             QString splitFormatOverride;
 
-            pthread_mutex_lock(&outputMutex);
             {
-                OBSMutexAutoUnlock outputLocked(&outputMutex);
+                OutputLock outputLocked(outputMutex);
 
                 if (recordingSettingsOverridden) {
                     if (recordingActive && recordingAlive && recordingOutput && obs_output_paused(recordingOutput)) {
@@ -1415,9 +1401,8 @@ void BranchOutput::onIntervalTimerTimeout()
             if (splitOutputRef) {
                 updateRecordingFormatAndSplit(splitOutputRef, splitFormatOverride);
 
-                pthread_mutex_lock(&outputMutex);
                 {
-                    OBSMutexAutoUnlock outputLocked(&outputMutex);
+                    OutputLock outputLocked(outputMutex);
 
                     if (recordingOutput.Get() == splitOutputRef.Get() &&
                         recordingFilenameFormatOverride == splitFormatOverride) {
@@ -1427,67 +1412,57 @@ void BranchOutput::onIntervalTimerTimeout()
             }
 
             // Guard per-slot streamings[i].output access against concurrent nulling in
-            // stopStreamingOutput() / releaseInfrastructureIfIdle(). Lock order:
-            // pluginMutex -> outputMutex (matches stopOutputGracefully() and the
-            // Individual stop functions). Inner calls re-enter these recursive mutexes.
-            pthread_mutex_lock(&pluginMutex);
+            // stopStreamingOutput() / releaseInfrastructureIfIdle(). Inner calls re-enter the
+            // recursive outputMutex.
             {
-                OBSMutexAutoUnlock pluginLocked(&pluginMutex);
+                OutputLock outputLocked(outputMutex);
 
-                pthread_mutex_lock(&outputMutex);
-                {
-                    OBSMutexAutoUnlock outputLocked(&outputMutex);
-
-                    for (size_t i = 0; i < MAX_SERVICES; i++) {
-                        if (!streamings[i].active || !streamings[i].output) {
-                            continue;
-                        }
-                        if (!obs_output_active(streamings[i].output) &&
-                            !obs_output_reconnecting(streamings[i].output)) {
-                            // Restart streaming
+                for (size_t i = 0; i < MAX_SERVICES; i++) {
+                    if (!streamings[i].active || !streamings[i].output) {
+                        continue;
+                    }
+                    if (!obs_output_active(streamings[i].output) && !obs_output_reconnecting(streamings[i].output)) {
+                        // Restart streaming
+                        obs_log(
+                            LOG_INFO, "%s (%zu): Attempting reactivate the streaming output", qUtf8Printable(name), i
+                        );
+                        reconnectStreamingOutput(i);
+                    } else if (obs_output_reconnecting(streamings[i].output) && reconnectStallDetected(i)) {
+                        // OBS internal reconnect is stalled (TCP connect or RTMP handshake hung
+                        // with no progress). obs_output_stop() must not be called directly while
+                        // reconnecting (crashes OBS), so route recovery through the crash-safe
+                        // graceful stop path. This only stops the slot; restart is performed by
+                        // a later tick's startEligibleStreamings(). Limit to one slot per tick
+                        // to avoid rapid state transitions.
+                        obs_log(
+                            LOG_WARNING, "%s (%zu): Reconnect stalled, forcing graceful restart", qUtf8Printable(name),
+                            i
+                        );
+                        // Latch "stopping" first so the graceful stop path evaluates its
+                        // reconnect-timeout gate in this tick instead of only latching. A
+                        // detected stall implies reconnectAttemptingTimedOut(), so the gate is
+                        // open.
+                        streamings[i].stopping = true;
+                        // FIXME: obs_output_stop() on a reconnecting output reaches the output
+                        // implementation's stop callback, which joins the in-flight connect
+                        // thread (rtmp_stream_stop() -> pthread_join(connect_thread)) with no
+                        // bound other than the OS connect / handshake timeout, blocking this
+                        // timer thread while outputMutex is held. libobs' own
+                        // reconnect-thread join is not the blocker; reconnect_stop_event
+                        // releases it. Root-cause fix (bounded / non-joining stop) needs a
+                        // separate PR.
+                        stopSingleStreamingIndividual(i);
+                        if (streamings[i].active) {
+                            // The gate stayed closed: reconnectAttemptingAt changed after
+                            // detection, because the attempt moved on to the next retry or the
+                            // reconnect is succeeding. Nothing retries this stop, so do not
+                            // leave the latch behind.
+                            streamings[i].stopping = false;
                             obs_log(
-                                LOG_INFO, "%s (%zu): Attempting reactivate the streaming output", qUtf8Printable(name),
-                                i
+                                LOG_DEBUG, "%s (%zu): Reconnect moved on, stall stop canceled", qUtf8Printable(name), i
                             );
-                            reconnectStreamingOutput(i);
-                        } else if (obs_output_reconnecting(streamings[i].output) && reconnectStallDetected(i)) {
-                            // OBS internal reconnect is stalled (TCP connect or RTMP handshake hung
-                            // with no progress). obs_output_stop() must not be called directly while
-                            // reconnecting (crashes OBS), so route recovery through the crash-safe
-                            // graceful stop path. This only stops the slot; restart is performed by
-                            // a later tick's startEligibleStreamings(). Limit to one slot per tick
-                            // to avoid rapid state transitions.
-                            obs_log(
-                                LOG_WARNING, "%s (%zu): Reconnect stalled, forcing graceful restart",
-                                qUtf8Printable(name), i
-                            );
-                            // Latch "stopping" first so the graceful stop path evaluates its
-                            // reconnect-timeout gate in this tick instead of only latching. A
-                            // detected stall implies reconnectAttemptingTimedOut(), so the gate is
-                            // open.
-                            streamings[i].stopping = true;
-                            // FIXME: obs_output_stop() on a reconnecting output reaches the output
-                            // implementation's stop callback, which joins the in-flight connect
-                            // thread (rtmp_stream_stop() -> pthread_join(connect_thread)) with no
-                            // bound other than the OS connect / handshake timeout, blocking this
-                            // timer thread while pluginMutex and outputMutex are held. libobs' own
-                            // reconnect-thread join is not the blocker; reconnect_stop_event
-                            // releases it. Root-cause fix (bounded / non-joining stop) needs a
-                            // separate PR.
-                            stopSingleStreamingIndividual(i);
-                            if (streamings[i].active) {
-                                // The gate stayed closed: reconnectAttemptingAt changed after
-                                // detection, because the attempt moved on to the next retry or the
-                                // reconnect is succeeding. Nothing retries this stop, so do not
-                                // leave the latch behind.
-                                streamings[i].stopping = false;
-                                obs_log(
-                                    LOG_DEBUG, "%s (%zu): Reconnect moved on, stall stop canceled",
-                                    qUtf8Printable(name), i
-                                );
-                            }
-                            return;
                         }
+                        return;
                     }
                 }
             }
@@ -1507,22 +1482,15 @@ void BranchOutput::stopOutputGracefully()
     outputGracefullyStopping = true;
 
     // Lock out other output thread to prevent crash.
-    // Lock order: pluginMutex -> outputMutex (consistent with stopOutput() and Individual stop functions).
-    pthread_mutex_lock(&pluginMutex);
     {
-        OBSMutexAutoUnlock pluginLocked(&pluginMutex);
+        OutputLock outputLocked(outputMutex);
 
-        pthread_mutex_lock(&outputMutex);
-        {
-            OBSMutexAutoUnlock outputLocked(&outputMutex);
+        // Stop recording and replay buffer immediately first (under outputMutex)
+        stopRecordingOutput();
+        stopReplayBufferOutput();
 
-            // Stop recording and replay buffer immediately first (under outputMutex)
-            stopRecordingOutput();
-            stopReplayBufferOutput();
-
-            if (!stopAllStreamingOutputsGracefully()) {
-                return;
-            }
+        if (!stopAllStreamingOutputsGracefully()) {
+            return;
         }
     }
 

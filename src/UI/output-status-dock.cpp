@@ -1912,9 +1912,8 @@ void OutputTableRow::reset()
     uint64_t startCount = 0;
     uint64_t bytesStartCount = 0;
 
-    pthread_mutex_lock(&branchOutput->outputMutex);
     {
-        OBSMutexAutoUnlock locked(&branchOutput->outputMutex);
+        OutputLock locked(branchOutput->outputMutex);
 
         switch (outputType) {
         case ROW_OUTPUT_STREAMING:
