@@ -28,6 +28,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 #include "plugin-support.h"
 #include "branch-output.hpp"
+#include "locking.hpp"
 #include "utils.hpp"
 
 // Hotkey that obs-ffmpeg registers on every replay_buffer output in OBS 30.1 to 32.x.
@@ -35,6 +36,8 @@ static const char *const OBS_REPLAY_BUFFER_SAVE_HOTKEY_NAME = "ReplayBuffer.Save
 
 obs_data_t *BranchOutput::createReplayBufferSettings(obs_data_t *settings)
 {
+    outputMutex.checkHeld(__func__);
+
     auto replaySettings = obs_data_create();
     auto config = obs_frontend_get_profile_config();
 
@@ -80,6 +83,9 @@ obs_data_t *BranchOutput::createReplayBufferSettings(obs_data_t *settings)
 
 void BranchOutput::createAndStartReplayBuffer(obs_data_t *settings, OBSWeakOutputAutoRelease &createdOutput)
 {
+    outputMutex.checkHeld(__func__);
+    checkUiThread(__func__);
+
     if (!videoEncoder) {
         return;
     }
@@ -147,26 +153,24 @@ void BranchOutput::createAndStartReplayBuffer(obs_data_t *settings, OBSWeakOutpu
 
 void BranchOutput::stopReplayBufferOutput()
 {
-    pthread_mutex_lock(&outputMutex);
-    {
-        OBSMutexAutoUnlock locked(&outputMutex);
+    outputMutex.checkHeld(__func__);
+    checkUiOrDestroyThread(__func__);
 
-        if (replayBufferOutput) {
-            if (replayBufferActive) {
-                releaseInputShowing();
-                obs_output_stop(replayBufferOutput);
-            }
-        }
-        replayBufferSavedSignal.Disconnect();
-        replayBufferOutput = nullptr;
-
+    if (replayBufferOutput) {
         if (replayBufferActive) {
-            replayBufferActive = false;
-            obs_log(LOG_INFO, "%s: Stopping replay buffer succeeded", qUtf8Printable(name));
+            releaseInputShowing();
+            obs_output_stop(replayBufferOutput);
         }
-
-        updateRunningOutputs();
     }
+    replayBufferSavedSignal.Disconnect();
+    replayBufferOutput = nullptr;
+
+    if (replayBufferActive) {
+        replayBufferActive = false;
+        obs_log(LOG_INFO, "%s: Stopping replay buffer succeeded", qUtf8Printable(name));
+    }
+
+    updateRunningOutputs();
 }
 
 void BranchOutput::setReplayBufferUserEnabled(bool enabled)
@@ -184,9 +188,8 @@ bool BranchOutput::isReplayBufferEnabled(obs_data_t *settings)
 
 bool BranchOutput::saveReplayBuffer()
 {
-    pthread_mutex_lock(&outputMutex);
     {
-        OBSMutexAutoUnlock locked(&outputMutex);
+        OutputLock locked(outputMutex);
 
         if (!replayBufferActive || !replayBufferOutput) {
             return false;
@@ -217,9 +220,8 @@ void BranchOutput::onOverrideReplayBufferFilenameFormat(void *data, calldata_t *
     QString resolvedOverride;
     bool needsFormatUpdate = false;
 
-    pthread_mutex_lock(&filter->outputMutex);
     {
-        OBSMutexAutoUnlock locked(&filter->outputMutex);
+        OutputLock locked(filter->outputMutex);
 
         if (!format || !format[0]) {
             // Empty format -> clear override (revert to filter settings)
@@ -272,11 +274,12 @@ void BranchOutput::onSaveReplayBufferHotkeyPressed(void *data, obs_hotkey_id, ob
     filter->saveReplayBuffer();
 }
 
-// Internal helper: caller must hold outputMutex.
 // Caller must call ensureInfrastructure() before this function to set up
 // the view, video/audio encoders, and related infrastructure.
 bool BranchOutput::createAndStartReplayBufferChecked(obs_data_t *settings, OBSWeakOutputAutoRelease &createdOutput)
 {
+    outputMutex.checkHeld(__func__);
+
     if (!isReplayBufferEnabled(settings)) {
         return false;
     }
@@ -350,22 +353,16 @@ bool BranchOutput::startReplayBufferIndividual(obs_data_t *applied)
     bool started = false;
     OBSWeakOutputAutoRelease createdOutput;
 
-    pthread_mutex_lock(&pluginMutex);
     {
-        OBSMutexAutoUnlock pluginLocked(&pluginMutex);
+        OutputLock locked(outputMutex);
 
-        pthread_mutex_lock(&outputMutex);
-        {
-            OBSMutexAutoUnlock outputLocked(&outputMutex);
+        if (!ensureInfrastructure(applied)) {
+            return false;
+        }
 
-            if (!ensureInfrastructure(applied)) {
-                return false;
-            }
-
-            started = createAndStartReplayBufferChecked(applied, createdOutput);
-            if (!started) {
-                releaseInfrastructureIfIdle();
-            }
+        started = createAndStartReplayBufferChecked(applied, createdOutput);
+        if (!started) {
+            releaseInfrastructureIfIdle();
         }
     }
 
@@ -377,20 +374,14 @@ bool BranchOutput::stopReplayBufferIndividual()
 {
     bool wasActive = false;
 
-    pthread_mutex_lock(&pluginMutex);
     {
-        OBSMutexAutoUnlock pluginLocked(&pluginMutex);
+        OutputLock locked(outputMutex);
 
-        pthread_mutex_lock(&outputMutex);
-        {
-            OBSMutexAutoUnlock outputLocked(&outputMutex);
+        // Read shared state under lock to avoid data race on non-atomic booleans.
+        wasActive = replayBufferActive;
 
-            // Read shared state under lock to avoid data race on non-atomic booleans.
-            wasActive = replayBufferActive;
-
-            stopReplayBufferOutput();
-            releaseInfrastructureIfIdle();
-        }
+        stopReplayBufferOutput();
+        releaseInfrastructureIfIdle();
     }
     return wasActive;
 }

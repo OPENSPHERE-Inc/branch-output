@@ -76,67 +76,65 @@ uint64_t AudioCapture::popAudio(uint64_t startTsIn, uint32_t mixers, audio_outpu
     }
 
     QMutexLocker locker(&audioBufferMutex);
-    {
-        if (audioBufferFrames < AUDIO_OUTPUT_FRAMES) {
-            // Wait until enough frames are receved.
-            // DO NOT stall audio output pipeline
-            return startTsIn;
-        }
 
-        size_t maxFrames = AUDIO_OUTPUT_FRAMES;
+    if (audioBufferFrames < AUDIO_OUTPUT_FRAMES) {
+        // Wait until enough frames are receved.
+        // DO NOT stall audio output pipeline
+        return startTsIn;
+    }
 
-        while (maxFrames > 0 && audioBufferFrames) {
-            // Peek header of first chunk
-            deque_peek_front(&audioBuffer, audioConvBuffer, sizeof(AudioBufferHeader));
-            auto header = (AudioBufferHeader *)audioConvBuffer;
-            auto dataSize = sizeof(AudioBufferHeader) + header->speakers * header->frames * 4;
+    size_t maxFrames = AUDIO_OUTPUT_FRAMES;
 
-            // Read chunk data
-            deque_peek_front(&audioBuffer, audioConvBuffer, dataSize);
+    while (maxFrames > 0 && audioBufferFrames) {
+        // Peek header of first chunk
+        deque_peek_front(&audioBuffer, audioConvBuffer, sizeof(AudioBufferHeader));
+        auto header = (AudioBufferHeader *)audioConvBuffer;
+        auto dataSize = sizeof(AudioBufferHeader) + header->speakers * header->frames * 4;
 
-            auto chunkFrames = header->frames - header->offset;
-            auto frames = (chunkFrames > maxFrames) ? maxFrames : chunkFrames;
-            auto outOffset = AUDIO_OUTPUT_FRAMES - maxFrames;
+        // Read chunk data
+        deque_peek_front(&audioBuffer, audioConvBuffer, dataSize);
 
-            for (auto tr = 0; tr < MAX_AUDIO_MIXES; tr++) {
-                if ((mixers & (1 << tr)) == 0) {
+        auto chunkFrames = header->frames - header->offset;
+        auto frames = (chunkFrames > maxFrames) ? maxFrames : chunkFrames;
+        auto outOffset = AUDIO_OUTPUT_FRAMES - maxFrames;
+
+        for (auto tr = 0; tr < MAX_AUDIO_MIXES; tr++) {
+            if ((mixers & (1 << tr)) == 0) {
+                continue;
+            }
+            for (auto ch = 0; ch < header->speakers; ch++) {
+                auto out = audioData[tr].data[ch] + outOffset;
+                if (!header->data_idx[ch]) {
                     continue;
                 }
-                for (auto ch = 0; ch < header->speakers; ch++) {
-                    auto out = audioData[tr].data[ch] + outOffset;
-                    if (!header->data_idx[ch]) {
-                        continue;
-                    }
-                    auto in = (float *)(audioConvBuffer + header->data_idx[ch]) + header->offset;
+                auto in = (float *)(audioConvBuffer + header->data_idx[ch]) + header->offset;
 
-                    for (size_t i = 0; i < frames; i++) {
-                        *out += *(in++);
-                        if (*out > 1.0f) {
-                            *out = 1.0f;
-                        } else if (*out < -1.0f) {
-                            *out = -1.0f;
-                        }
-                        out++;
+                for (size_t i = 0; i < frames; i++) {
+                    *out += *(in++);
+                    if (*out > 1.0f) {
+                        *out = 1.0f;
+                    } else if (*out < -1.0f) {
+                        *out = -1.0f;
                     }
+                    out++;
                 }
             }
-
-            if (frames == chunkFrames) {
-                // Remove fulfilled chunk from buffer
-                deque_pop_front(&audioBuffer, NULL, dataSize);
-            } else {
-                // Chunk frames are remaining -> modify chunk header
-                header->offset += frames;
-                deque_place(&audioBuffer, 0, header, sizeof(AudioBufferHeader));
-            }
-
-            maxFrames -= frames;
-
-            // Decrement buffer usage
-            audioBufferFrames -= frames;
         }
+
+        if (frames == chunkFrames) {
+            // Remove fulfilled chunk from buffer
+            deque_pop_front(&audioBuffer, NULL, dataSize);
+        } else {
+            // Chunk frames are remaining -> modify chunk header
+            header->offset += frames;
+            deque_place(&audioBuffer, 0, header, sizeof(AudioBufferHeader));
+        }
+
+        maxFrames -= frames;
+
+        // Decrement buffer usage
+        audioBufferFrames -= frames;
     }
-    locker.unlock();
 
     return startTsIn;
 }
@@ -148,53 +146,51 @@ void AudioCapture::pushAudio(const audio_data *audioData)
     }
 
     QMutexLocker locker(&audioBufferMutex);
-    {
-        // Push audio data to buffer
-        if (audioBufferFrames + audioData->frames > MAX_AUDIO_BUFFER_FRAMES) {
-            obs_log(LOG_WARNING, "%s: The audio buffer is full", qUtf8Printable(name));
-            deque_free(&audioBuffer);
-            deque_init(&audioBuffer);
-            audioBufferFrames = 0;
-        }
 
-        // Compute header
-        AudioBufferHeader header = {0};
-        header.frames = audioData->frames;
-        header.timestamp = audioData->timestamp;
-        header.samples_per_sec = samplesPerSec;
-        header.speakers = speakers;
-        header.format = AUDIO_FORMAT_FLOAT_PLANAR;
-
-        for (auto i = 0, channels = 0; i < header.speakers; i++) {
-            if (!audioData->data[i]) {
-                continue;
-            }
-            header.data_idx[i] = sizeof(AudioBufferHeader) + channels * audioData->frames * 4;
-            channels++;
-        }
-
-        // Push audio data to buffer
-        deque_push_back(&audioBuffer, &header, sizeof(AudioBufferHeader));
-        for (auto i = 0; i < header.speakers; i++) {
-            if (!audioData->data[i]) {
-                continue;
-            }
-            deque_push_back(&audioBuffer, audioData->data[i], audioData->frames * 4);
-        }
-
-        auto dataSize = sizeof(AudioBufferHeader) + header.speakers * header.frames * 4;
-        if (dataSize > audioConvBufferSize) {
-            obs_log(
-                LOG_DEBUG, "%s: Expand audioConvBuffer from %zu to %zu bytes", qUtf8Printable(name),
-                audioConvBufferSize, dataSize
-            );
-            audioConvBuffer = (uint8_t *)brealloc(audioConvBuffer, dataSize);
-            audioConvBufferSize = dataSize;
-        }
-
-        audioBufferFrames += audioData->frames;
+    // Push audio data to buffer
+    if (audioBufferFrames + audioData->frames > MAX_AUDIO_BUFFER_FRAMES) {
+        obs_log(LOG_WARNING, "%s: The audio buffer is full", qUtf8Printable(name));
+        deque_free(&audioBuffer);
+        deque_init(&audioBuffer);
+        audioBufferFrames = 0;
     }
-    locker.unlock();
+
+    // Compute header
+    AudioBufferHeader header = {0};
+    header.frames = audioData->frames;
+    header.timestamp = audioData->timestamp;
+    header.samples_per_sec = samplesPerSec;
+    header.speakers = speakers;
+    header.format = AUDIO_FORMAT_FLOAT_PLANAR;
+
+    for (auto i = 0, channels = 0; i < header.speakers; i++) {
+        if (!audioData->data[i]) {
+            continue;
+        }
+        header.data_idx[i] = sizeof(AudioBufferHeader) + channels * audioData->frames * 4;
+        channels++;
+    }
+
+    // Push audio data to buffer
+    deque_push_back(&audioBuffer, &header, sizeof(AudioBufferHeader));
+    for (auto i = 0; i < header.speakers; i++) {
+        if (!audioData->data[i]) {
+            continue;
+        }
+        deque_push_back(&audioBuffer, audioData->data[i], audioData->frames * 4);
+    }
+
+    auto dataSize = sizeof(AudioBufferHeader) + header.speakers * header.frames * 4;
+    if (dataSize > audioConvBufferSize) {
+        obs_log(
+            LOG_DEBUG, "%s: Expand audioConvBuffer from %zu to %zu bytes", qUtf8Printable(name), audioConvBufferSize,
+            dataSize
+        );
+        audioConvBuffer = (uint8_t *)brealloc(audioConvBuffer, dataSize);
+        audioConvBufferSize = dataSize;
+    }
+
+    audioBufferFrames += audioData->frames;
 }
 
 // Convert obs_audio_data to audio_data
@@ -213,12 +209,9 @@ void AudioCapture::setActive(bool enable)
     active.store(enable);
     if (!enable) {
         QMutexLocker locker(&audioBufferMutex);
-        {
-            deque_free(&audioBuffer);
-            deque_init(&audioBuffer);
-            audioBufferFrames = 0;
-        }
-        locker.unlock();
+        deque_free(&audioBuffer);
+        deque_init(&audioBuffer);
+        audioBufferFrames = 0;
     }
 }
 
