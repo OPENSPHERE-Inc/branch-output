@@ -13,7 +13,7 @@ The user may specify the following; interpret `$ARGUMENTS` accordingly.
 
 - The plugin build under test: a folder in install layout (`lib64/obs-plugins/osi-branch-output.so`, `share/obs/obs-plugins/osi-branch-output/`). When omitted, build the current checkout (Step 1).
 - Case IDs to run (default all).
-- An existing report to resume: reuse the work folder, the build, and the OBS version recorded in the report, and run only the cases that have no result. When the work folder is gone, redo Step 1 at the recorded work folder path without creating a new report; if the deployed `osi-branch-output.so` then differs from the recorded SHA-256, stop and ask the user. In that rebuilt folder, before a case that relies on an earlier case's setup (R14 on R13's hotkey assignments, the M cases on M01's Program Output), redo that setup.
+- An existing report to resume: reuse the work folder, the build, and the OBS version recorded in the report, and run only the cases that have no result. When the work folder is gone, redo Step 1 at the recorded work folder path without creating a new report; if the deployed `osi-branch-output.so` then differs from the recorded SHA-256, stop and ask the user. In that rebuilt folder, before a case that relies on an earlier case's setup (the cases of `cases.md`'s "Program Output" on the cleanup and relaunch its preamble does before the first of them, the cases of `cases.md`'s "Filters and Program Outputs" on the filter its preamble adds, R14 on R13's hotkey assignments, M09 on that filter's Replay Buffer that R14 leaves on, M15 on the state its "State at the start" lists, R19 on the `BORegression2` Interlock "Always OFF" that M15 sets, and the cases after M01 on M01's Program Output), redo that setup.
 
 ## Layout
 
@@ -68,7 +68,7 @@ The user may specify the following; interpret `$ARGUMENTS` accordingly.
 
 ## Step 2 — Run the cases
 
-- Run the selected cases in the order of `cases.md` (R01–R19, then M01–M14); mark the others N/A.
+- Run the selected cases in the order they appear in `cases.md`; mark the others N/A.
 - Write each result into the report as soon as its case finishes.
 - Result values: PASS, FAIL, SKIP (a prerequisite is missing on this machine; give the reason), BLOCKED (an earlier failure prevents the case; name it), N/A.
 - When a missing prerequisite rules out only some items of a case, judge the case on the remaining items, and list the skipped items in the Notes column and under "Not covered".
