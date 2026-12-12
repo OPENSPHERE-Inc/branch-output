@@ -284,12 +284,12 @@ OBSDataAutoRelease BranchOutput::AppliedSettings::get()
     return OBSDataAutoRelease(data.Get());
 }
 
-// Caller must hold outputMutex.
 // Idempotent: if infrastructure already exists, return true.
 // On failure after partial resource creation, all resources are cleaned up
 // so that the next call can retry from a clean state.
 bool BranchOutput::ensureInfrastructure(obs_data_t *settings)
 {
+    outputMutex.checkHeld(__func__);
     checkUiThread(__func__);
 
     // FIXME: obs_reset_video() frees the mix of videoOutput (the view's, or the main mix on the direct
@@ -569,6 +569,8 @@ bool BranchOutput::ensureInfrastructure(obs_data_t *settings)
 
     infrastructureReady = true;
 
+    // FIXME: evaluateBlanking() takes outputMutex itself, against the contract of this function.
+    // Apply the blanking through a function that runs with outputMutex held instead.
     evaluateBlanking(settings);
 
     return true;
@@ -732,10 +734,10 @@ void BranchOutput::loadRecently(obs_data_t *settings, bool inheritCrop)
     obs_log(LOG_INFO, "Recently settings loaded");
 }
 
-// Caller must hold outputMutex.
 // Releases shared infrastructure (view, encoders, audio) if all outputs are idle.
 void BranchOutput::releaseInfrastructureIfIdle()
 {
+    outputMutex.checkHeld(__func__);
     checkUiOrDestroyThread(__func__);
 
     // Only release if all outputs are stopped
@@ -866,6 +868,8 @@ BranchOutput::OutputTypes BranchOutput::listedOutputTypes(obs_data_t *settings)
 
 void BranchOutput::updateRunningOutputs()
 {
+    outputMutex.checkHeld(__func__);
+
     uint32_t mask = 0;
     if (recordingActive || recordingPending) {
         mask |= RUNNING_RECORDING;
@@ -914,11 +918,23 @@ void BranchOutput::onRunningOutputsChanged(obs_weak_source_t *weak)
     }
 }
 
+BranchOutput::OutputControlState BranchOutput::getOutputControlState()
+{
+    OutputLock locked(outputMutex);
+
+    OutputControlState state;
+    state.blanking = getBlankingState();
+    state.canSplit = canSplitRecording();
+    state.canPause = canPauseRecording();
+    state.canAddChapter = canAddChapterToRecording();
+    return state;
+}
+
 // Stop the running outputs gracefully, then start the enabled ones from the latest applied settings.
 // Stops nothing while a reconnecting slot awaits its reconnect timeout; a later tick retries.
 void BranchOutput::restartOutput(int interlockType)
 {
-    if (countActiveStreamings() > 0 || recordingActive || recordingPending || replayBufferActive) {
+    if (anyStreamingActive() || recordingActive || recordingPending || replayBufferActive) {
         {
             OutputLock outputLocked(outputMutex);
 
@@ -992,7 +1008,7 @@ void BranchOutput::onIntervalTimerTimeout()
     auto *dock = loadStatusDock();
     auto interlockType = dock ? dock->getInterlockType() : INTERLOCK_TYPE_ALWAYS_ON;
     auto sourceEnabled = obs_source_enabled(contextSource);
-    auto streamingActive = countActiveStreamings() > 0;
+    auto streamingActive = anyStreamingActive();
 
     if (!streamingActive && !recordingActive && !recordingPending && !replayBufferActive) {
         // Evaluate start condition
@@ -1059,7 +1075,7 @@ void BranchOutput::onIntervalTimerTimeout()
 
     } else {
         // Evaluate stop or restart condition
-        auto streamingAlive = countAliveStreamings() > 0;
+        auto streamingAlive = anyStreamingAlive();
         auto recordingAlive = recordingOutput && obs_output_active(recordingOutput);
 
         if (sourceEnabled) {
@@ -1222,7 +1238,7 @@ void BranchOutput::onIntervalTimerTimeout()
                 return;
             }
 
-            bool restartDeferred = settingsChanged && someStreamingsAwaitingReconnectTimeout();
+            bool restartDeferred = settingsChanged && isAwaitingReconnectTimeout();
             // The running outputs stay built from activeSettings until the restart, so a blanking, audio
             // muting, or crop change applied meanwhile takes effect only at the restart. A collapse
             // meanwhile does not suspend the recording, and an uncollapse does not re-create a suspended
@@ -1280,7 +1296,7 @@ void BranchOutput::onIntervalTimerTimeout()
 
                     if (!sourceCollapsed && !cropCollapse) {
                         if (!obs_data_get_bool(settings, "keep_output_base_resolution")) {
-                            if (someStreamingsAwaitingReconnectTimeout()) {
+                            if (isAwaitingReconnectTimeout()) {
                                 return;
                             }
                             // Restart output when source resolution was changed.
@@ -1315,7 +1331,7 @@ void BranchOutput::onIntervalTimerTimeout()
                                     "%s: The source resolution is corrupted, Attempting suspend the recording output",
                                     qUtf8Printable(name)
                                 );
-                                stopRecordingOutput(true);
+                                suspendRecording();
                                 return;
                             }
                         } else {
@@ -1570,6 +1586,8 @@ std::optional<CropRect> BranchOutput::calculateCrop(uint32_t srcWidth, uint32_t 
 
 void BranchOutput::warnInvalidVideoSettings(obs_data_t *settings)
 {
+    outputMutex.checkHeld(__func__);
+
     if (lastCheckedSettings.Get() == settings) {
         return;
     }

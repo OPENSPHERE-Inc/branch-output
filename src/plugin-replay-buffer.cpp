@@ -36,6 +36,8 @@ static const char *const OBS_REPLAY_BUFFER_SAVE_HOTKEY_NAME = "ReplayBuffer.Save
 
 obs_data_t *BranchOutput::createReplayBufferSettings(obs_data_t *settings)
 {
+    outputMutex.checkHeld(__func__);
+
     auto replaySettings = obs_data_create();
     auto config = obs_frontend_get_profile_config();
 
@@ -81,6 +83,7 @@ obs_data_t *BranchOutput::createReplayBufferSettings(obs_data_t *settings)
 
 void BranchOutput::createAndStartReplayBuffer(obs_data_t *settings, OBSWeakOutputAutoRelease &createdOutput)
 {
+    outputMutex.checkHeld(__func__);
     checkUiThread(__func__);
 
     if (!videoEncoder) {
@@ -150,27 +153,24 @@ void BranchOutput::createAndStartReplayBuffer(obs_data_t *settings, OBSWeakOutpu
 
 void BranchOutput::stopReplayBufferOutput()
 {
+    outputMutex.checkHeld(__func__);
     checkUiOrDestroyThread(__func__);
 
-    {
-        OutputLock locked(outputMutex);
-
-        if (replayBufferOutput) {
-            if (replayBufferActive) {
-                releaseInputShowing();
-                obs_output_stop(replayBufferOutput);
-            }
-        }
-        replayBufferSavedSignal.Disconnect();
-        replayBufferOutput = nullptr;
-
+    if (replayBufferOutput) {
         if (replayBufferActive) {
-            replayBufferActive = false;
-            obs_log(LOG_INFO, "%s: Stopping replay buffer succeeded", qUtf8Printable(name));
+            releaseInputShowing();
+            obs_output_stop(replayBufferOutput);
         }
-
-        updateRunningOutputs();
     }
+    replayBufferSavedSignal.Disconnect();
+    replayBufferOutput = nullptr;
+
+    if (replayBufferActive) {
+        replayBufferActive = false;
+        obs_log(LOG_INFO, "%s: Stopping replay buffer succeeded", qUtf8Printable(name));
+    }
+
+    updateRunningOutputs();
 }
 
 void BranchOutput::setReplayBufferUserEnabled(bool enabled)
@@ -274,11 +274,12 @@ void BranchOutput::onSaveReplayBufferHotkeyPressed(void *data, obs_hotkey_id, ob
     filter->saveReplayBuffer();
 }
 
-// Internal helper: caller must hold outputMutex.
 // Caller must call ensureInfrastructure() before this function to set up
 // the view, video/audio encoders, and related infrastructure.
 bool BranchOutput::createAndStartReplayBufferChecked(obs_data_t *settings, OBSWeakOutputAutoRelease &createdOutput)
 {
+    outputMutex.checkHeld(__func__);
+
     if (!isReplayBufferEnabled(settings)) {
         return false;
     }
