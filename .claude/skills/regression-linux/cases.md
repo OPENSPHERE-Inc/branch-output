@@ -18,7 +18,7 @@ Defaults unless a case says otherwise: one Branch Output filter on `Media` with 
 
 Press the properties' Apply once after adding a filter in the GUI in any case (for example the filter on the scene `Main` in R09): a newly added filter, and a filter loaded with every output type off, starts no output until then, even when obs-websocket sets its settings and enables it. Settings changed through obs-websocket after that take effect. A filter that obs-websocket `CreateSourceFilter` creates with an output type on in its `filterSettings` starts its outputs without Apply (R19).
 
-The hardware encoder in R01 and R08 is an NVENC or VAAPI encoder that the profile's encoder list offers. On Xvfb OBS renders with llvmpipe, so these encoders take frames from system memory; their GPU texture path is not covered.
+The hardware encoder in R01 and R08 is an encoder that the profile's encoder list offers: NVENC, else QuickSync (QSV), else VAAPI. On Xvfb VAAPI often fails to open a display (`VAAPI: Failed to initialize display`) and is then not offered. On Xvfb OBS renders with llvmpipe, so these encoders take frames from system memory; their GPU texture path is not covered.
 
 ## R01 Startup and new filter
 
