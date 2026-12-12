@@ -30,6 +30,8 @@ On 30.1.2, never stop a recording that goes through ffmpeg-mux while another one
 
 Stopping a reconnecting RTMP slot while libobs is inside a connect attempt (between `Connecting to RTMP URL` and the attempt's result) freezes OBS on macOS (#238). When OBS stops responding right after such a stop (R02 Edge, R15's restart while reconnecting, M11's removal while reconnecting, M13's Edge), take a `sample` of the process, record FAIL with #238, kill OBS, and continue.
 
+Outside those items, stop no slot while libobs reconnects it, that is, from the first `Reconnecting in` line of a slot that lost its receiver while "Live" until the slot is "Live" again. Keep a slot's receiver listening until the slot's row shows "Inactive" or leaves the dock, which must happen within 5 s of the operation that stops the slot: a receiver stopped first puts the slot into reconnection, and the stop that a settings change, a key, or a dock checkbox then requests is deferred onto a connect attempt. When the row does neither, the case fails: quit OBS with the receiver still listening, stop the receiver after OBS has exited, and launch OBS again to continue. A slot in its first connection, which the plugin restarts after each failure, also shows "Reconnecting" but logs no `Reconnecting in` line: this rule does not cover it, and R15's "Output type turned off while a slot connects" says how to end its attempt.
+
 ## R01 Startup and new filter — all
 
 Do: delete `recently.json` from `<config>/plugin_config/osi-branch-output/` if it exists, set the profile's streaming encoder to the hardware encoder, add a Branch Output filter to `Media`, turn Stream Recording on, and Apply. Afterwards set the profile encoder back to x264, switch the filter to x264 in its properties, and Apply (a new filter copies the last applied filter's settings from `recently.json`). Then record Matroska with it (Hybrid MP4 bypasses ffmpeg-mux, where #208 failed).
@@ -52,7 +54,7 @@ Pass:
 
 Edge:
 
-- Disabling the filter (eye icon) while slot 1 is "Reconnecting": OBS stays responsive, slot 2 stops at once, and slot 1 stops within 3 s of its output's last `Reconnecting in` line before the stop: the plugin defers the stop of a reconnecting slot until 2 s after libobs' last reconnect signal, so the whole stop can take more than 5 s (#214). Every row is "Inactive" at the next dock refresh after that.
+- Disabling the filter (eye icon) while slot 1 is "Reconnecting": OBS stays responsive, slot 2 stops at once, and slot 1's `(0): Stopping streaming output succeeded` line comes within 4 s of the later of slot 2's `(1): Stopping streaming output succeeded` line and slot 1's last `Reconnecting in` line before its stop. The plugin's first tick after the disable stops slot 2 and only marks slot 1 for stopping, and a later tick (one per second) stops slot 1 once 2 s have passed since libobs' last reconnect signal, which comes with the `Reconnecting in` line (#214). Every row is "Inactive" at the next dock refresh after that.
 - Slot 1 set to an SRT listener URL (`srt://127.0.0.1:{port}?mode=listener`) with no caller: enabling and then disabling the filter turns the rows "Inactive" within 5 s, and OBS does not freeze. Enabling it again and connecting an ffmpeg SRT caller delivers data without a crash.
 
 ## R03 Recording — all
@@ -237,7 +239,7 @@ Pass:
 - `branchOutputPrograms.json` in the profile's folder lists `Program 1`.
 - OBS's source add menu (the "+" below the Sources list) has no "Branch Output Program" or "Branch Output Program Proxy", and no source derived from the Program Output appears in the Sources list or in any source picker (as R08 checks for "Branch Output Proxy").
 
-Afterwards turn Streaming and Replay Buffer off, keeping Stream Recording on, and stop the receiver.
+Afterwards turn Streaming and Replay Buffer off in one `SetInputSettings` request, keeping Stream Recording on, and stop the receiver once the restart this causes has removed the Streaming row from the dock.
 
 ### M02 Apply semantics — all
 
@@ -337,7 +339,7 @@ Edge: OBS's video settings changed while a stream reconnects. Start the receiver
     - Within 30 s, `OBS video settings changed, Attempting restart` and then `Video path: proxy (1280x720)` are logged. OBS stays responsive and does not crash.
     - Started after that line, the receiver gets 1280x720 video filled with the top-left quadrant's color, and the slot goes "Live".
 
-Afterwards remove the crop, turn `Program 1`'s Streaming off and Stream Recording on, and stop the receiver. Make sure that OBS's output resolution is 1280x720 and that `Program 1` has its defaults (no crop, `output`, empty `downscale_filter`, divider 1, x264).
+Afterwards remove the crop, turn `Program 1`'s Streaming off, and turn its Stream Recording on, all in one `SetInputSettings` request, and stop the receiver once the Streaming row has left the dock (the receiver may already have exited). Separate requests would let the crop removal's restart end the connection and with it the `-listen 1` receiver, so that the Streaming change would stop a slot in its first connection. Make sure that OBS's output resolution is 1280x720 and that `Program 1` has its defaults (no crop, `output`, empty `downscale_filter`, divider 1, x264).
 
 Under "Not covered", list: whether a hardware encoder took the GPU texture path (the plugin cannot tell); a video reset during a stream's first connection, a reconnect that succeeds between a reset and the plugin's next check (1 s), and a reset that keeps the video settings (#216).
 
@@ -381,7 +383,7 @@ Do: set the filter on `Media` to Streaming with Stream Count 1, its slot pointin
 Pass:
 
 - Each key acts on its target only, and the dock checkboxes update immediately.
-- The "all" hotkeys also work with the dock closed.
+- The "all" hotkeys also work with the dock closed. Close and reopen the dock with "Branch Output Status" in the Docks menu: the dock's own close button makes OBS open its "Closing Dockable Window" message box, which takes the focus from the main window.
 - While the replay buffer runs, including after its Enable key restarts it, Settings → Hotkeys has no heading with the filter's name holding a "Save Replay" entry (#218). OBS's own "Save Replay" for the profile's replay buffer is a different entry.
 - Add chapter acts only on Hybrid MP4 and Hybrid MOV recordings (on 32.2 and later, press it on one recording of each); on 30.1.2 it is expected to do nothing.
 
@@ -393,7 +395,7 @@ Do and Pass, on R13's assignments: after each operation below, Settings → Hotk
 - Rename the filter, and rename its parent source `Media` through obs-websocket `SetInputName`: keys kept, the descriptions show the new filter name, and the dock's Filter and Source columns show the new names (#180). Rename both back afterwards.
 - Delete the filter, then Undo: keys restored, and the outputs run again.
 
-Afterwards keep the filter's Streaming, Stream Recording, and Replay Buffer on in its settings, with R13's assignments. Stop its streaming with its Disable All Streaming key, which unchecks its streaming rows and keeps their hotkey group registered, and then stop the receiver. Leave the filter's streaming stopped through M15.
+Afterwards keep the filter's Streaming, Stream Recording, and Replay Buffer on in its settings, with R13's assignments. Stop its streaming with its Disable All Streaming key, which unchecks its streaming rows and keeps their hotkey group registered, and once its streaming row shows "Inactive", stop the receiver. Leave the filter's streaming stopped through M15.
 
 ### M12 Hotkeys — all
 
@@ -404,7 +406,7 @@ Do: with `Program 1` recording, set its Automatic File Splitting to "Only split 
 Do and Pass:
 
 - Registration by output type: Settings → Hotkeys lists, for `Program 1`, the Enable / Disable pair and the 6 recording items (Split, Pause, Unpause, Add chapter, Enable, Disable), and none for streaming or the replay buffer; for `Program 2`, the Enable / Disable pair and the 3 replay buffer items (Save, Enable, Disable). Then turn `Program 1`'s Streaming on with Stream Count 1, its slot pointing at a local RTMP receiver, and its Replay Buffer on, and wait for "Live" and "Buffering": `Program 1` now has 15 items, adding the all-streaming pair, the `Streaming 1` pair (no `Streaming 2`), and the 3 replay buffer items.
-- Key actions: assign unused combinations, none of them R13's, to the 15 items of `Program 1` and to `Save 'Program 2' Replay Buffer`. Press only these keys, as R13 does, in this order: `Program 1`'s Disable, its Enable (then restart the receiver for the new connection and wait for "Live"), `Split 'Program 1' Recording File`, `Program 1`'s Disable All Streaming, and `Save 'Program 2' Replay Buffer`. Then stop the receiver.
+- Key actions: assign unused combinations, none of them R13's, to the 15 items of `Program 1` and to `Save 'Program 2' Replay Buffer`. Press only these keys, as R13 does, in this order: `Program 1`'s Disable, its Enable (then restart the receiver for the new connection and wait for "Live"), `Split 'Program 1' Recording File`, `Program 1`'s Disable All Streaming, and `Save 'Program 2' Replay Buffer`. Then, once `Program 1`'s streaming row shows "Inactive", stop the receiver.
   - Each key acts on its target only, and the dock checkboxes update immediately. While `Program 1`'s keys act, `Program 2` stays enabled and "Buffering", and saves no replay buffer file.
   - The Split key starts a new file of `Program 1`'s recording, and the Disable All Streaming key stops `Program 1`'s streaming.
   - `Program 2`'s Save key saves only its own replay buffer.
@@ -462,7 +464,7 @@ Do and Pass:
 
 1. Restart: note the names that `GetHotkeyList` lists for `Program 1`, and quit OBS. While OBS is closed, read `[Hotkeys]` in `BORegression`'s `basic.ini`, and delete `hotkey_bindings` from `Program 1`'s `settings` in `BORegression`'s `branchOutputPrograms.json`. Launch OBS.
    - The shutdown log ends with `Number of memory leaks: 0` (allowed leaks as in R19).
-   - `[Hotkeys]` has an entry with a non-empty `bindings` for each noted name, and after the launch the assignments come back from it. Start the receiver of `Program 1`'s slot and press `Program 1`'s Enable All Streaming key: its slot goes "Live". Then press its Disable All Streaming key, and stop the receiver.
+   - `[Hotkeys]` has an entry with a non-empty `bindings` for each noted name, and after the launch the assignments come back from it. Start the receiver of `Program 1`'s slot and press `Program 1`'s Enable All Streaming key: its slot goes "Live". Then press its Disable All Streaming key, and once its streaming row shows "Inactive", stop the receiver.
    - The hotkey check.
    - `Program 1` is listed with its settings kept (Stream Recording and Replay Buffer on, x264), and its recording runs again. Its replay buffer row stays unchecked, without "Buffering". Check it again.
    - `Hotkey Output` is listed disabled and runs nothing. Enabling it starts its replay buffer.
