@@ -16,6 +16,7 @@
 |---|---|---|---|
 | R01 | Startup and new filter | {result} | {short note} |
 | M01 | Add and configure | {result} | {short note} |
+| {ID; one row for every case, in the order `cases.md` lists the cases} | {case title} | {result} | {short note} |
 
 ## Failures
 
