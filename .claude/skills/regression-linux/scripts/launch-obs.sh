@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # launch-obs.sh — Start OBS on the virtual display :99 in the background, isolated from
 # the user's session: X11 instead of the host's Wayland, no input method, no connection
-# to the host's sound server (nothing captured from or played to it), English UI, and
-# its config under <work>/config.
+# to the host's sound server (nothing captured from or played to it) or to its session
+# D-Bus (through which Qt would open folders by the desktop portal, not xdg-open),
+# English UI, and its config under <work>/config.
 # Usage: launch-obs.sh <obs-install> <work> [obs arguments...]
 # Prints the PID. Instead of opening anything, xdg-open calls are appended to
 # <work>/xdg-open.log.
@@ -35,7 +36,7 @@ rm -f "${work}/obs.pid"
 setsid -f env -u WAYLAND_DISPLAY -u QT_IM_MODULE -u GTK_IM_MODULE -u XMODIFIERS \
     -u LC_ALL -u LC_MESSAGES -u LANGUAGE \
     DISPLAY=:99 XDG_SESSION_TYPE=x11 QT_QPA_PLATFORM=xcb LANG=en_US.UTF-8 \
-    PULSE_SERVER=unix:/nonexistent/pulse \
+    PULSE_SERVER=unix:/nonexistent/pulse DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/bus \
     XDG_CONFIG_HOME="${work}/config" PATH="${work}/bin:${PATH}" \
     bash -c 'cd "$1" && echo $$ >"$2" && shift 2 && exec ./obs --multi "$@"' \
     _ "${install_dir}/bin" "${work}/obs.pid" "$@" >>"${work}/obs-stdout.log" 2>&1
