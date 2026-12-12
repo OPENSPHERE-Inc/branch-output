@@ -15,7 +15,8 @@
 | ID | Case | 33.0 | 32.2 | 31.1 | 30.1.2 | Notes |
 |---|---|---|---|---|---|---|
 | R01 | Startup and new filter | {result} | {result} | {result} | {result} | {short note} |
-| M01 | Add and configure | {result} | {result} | {result} | {result} | {short note} |
+| M01 | Add and configure | {result} | {result} | N/A | {result} | {short note} |
+| {ID; one row for every case, in the order `cases.md` lists the cases} | {case title} | {result} | {result} | {result, or N/A for a case whose heading in `cases.md` does not list 31.1} | {result} | {short note} |
 
 ## Failures
 
