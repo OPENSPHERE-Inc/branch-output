@@ -43,7 +43,7 @@ Pass:
 
 Edge:
 
-- Disabling the filter (eye icon) while slot 1 is "Reconnecting": OBS stays responsive, slot 2 stops at once, and slot 1 stops within 3 s of its output's last `Reconnecting in` line before the stop: the plugin defers the stop of a reconnecting slot until 2 s after libobs' last reconnect signal, so the whole stop can take more than 5 s (#214). Every row is "Inactive" at the next dock refresh after that.
+- Disabling the filter (eye icon) while slot 1 is "Reconnecting": OBS stays responsive, slot 2 stops at once, and slot 1's `(0): Stopping streaming output succeeded` line comes within 6 s of the later of slot 2's `(1): Stopping streaming output succeeded` line and slot 1's last `Reconnecting in` line before its stop. The plugin's first tick after the disable stops slot 2 and only marks slot 1 for stopping, and a later tick (one per second) stops slot 1 once 2 s have passed since libobs' last reconnect signal, which comes with the `Reconnecting in` line; a stop that overlaps a connection attempt also waits for the attempt to fail, about 2 s on a closed port (#214). Every row is "Inactive" at the next dock refresh after that.
 - Slot 1 set to an SRT listener URL (`srt://127.0.0.1:{port}?mode=listener`) with no caller: enabling and then disabling the filter turns the rows "Inactive" within 5 s, and OBS does not freeze. Enabling it again and connecting an ffmpeg SRT caller delivers data without a crash.
 
 ## R03 Recording — all, 31.1
@@ -359,7 +359,7 @@ Do: set the filter on `Media` to Streaming with Stream Count 1, its slot pointin
 Pass:
 
 - Each key acts on its target only, and the dock checkboxes update immediately.
-- The "all" hotkeys also work with the dock closed.
+- The "all" hotkeys also work with the dock closed. Close and reopen the dock with "Branch Output Status" in the Docks menu: the dock's own close button makes OBS open its "Closing Dockable Window" message box, which takes the focus from the main window.
 - While the replay buffer runs, including after its Enable key restarts it, Settings → Hotkeys has no heading with the filter's name holding a "Save Replay" entry (#218). OBS's own "Save Replay" for the profile's replay buffer is a different entry.
 - Add chapter acts only on Hybrid MP4 and Hybrid MOV recordings (on 32.2 and later, press it on one recording of each); on 30.1.2 it is expected to do nothing.
 
