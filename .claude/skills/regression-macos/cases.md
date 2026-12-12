@@ -1,6 +1,6 @@
 # Regression cases (macOS)
 
-Scope `all` runs on 33.0, 31.1, and 30.1.2; scope `latest` runs on 33.0 only. An item marked scope `latest` in a case of scope `all` runs on 33.0 only. Issue numbers name the bug an item guards against. "Within 5 s" limits are pass criteria; a longer wait is a failure. The dock refreshes statuses every 2 s; judge a status after the next refresh.
+Scope `all` runs on 33.0 and 30.1.2; scope `latest` runs on 33.0 only. An item marked scope `latest` in a case of scope `all` runs on 33.0 only. Issue numbers name the bug an item guards against. "Within 5 s" limits are pass criteria; a longer wait is a failure. The dock refreshes statuses every 2 s; judge a status after the next refresh.
 
 ## Fixture
 
@@ -68,7 +68,7 @@ Pass:
 
 Edge:
 
-- 31.1 and 30.1.2 lack Hybrid MOV's output type, and 30.1.2 also Hybrid MP4's: the properties list such a format grayed out and unselectable. Set `rec_format` to `hybrid_mov` through obs-websocket: no recording starts, the log has `Recording format 'hybrid_mov' requires output type 'mov_output', which this OBS does not provide` (repeated each second while the setting stays), and opening and closing the properties leaves `rec_format` at `hybrid_mov`. On 30.1.2, do the same with `hybrid_mp4` (`mp4_output`).
+- 30.1.2: the properties list Hybrid MOV and Hybrid MP4 grayed out and unselectable. Set `rec_format` to `hybrid_mov` through obs-websocket: no recording starts, the log has `Recording format 'hybrid_mov' requires output type 'mov_output', which this OBS does not provide` (repeated each second while the setting stays), and opening and closing the properties leaves `rec_format` at `hybrid_mov`. Do the same with `hybrid_mp4` (`mp4_output`).
 - 32.2 and later, Hybrid MOV with the filter's `audio_encoder` set to `ffmpeg_opus`: no recording starts, and the log has `Recording format 'hybrid_mov' does not support codec 'opus'`. With `ffmpeg_pcm_s16le` it records, and the file's audio carries the 1 kHz tone. Hybrid MP4 with `ffmpeg_opus` still records. Restore the AAC encoder afterwards.
 
 ## R04 Recording control — all

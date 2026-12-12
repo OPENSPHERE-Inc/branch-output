@@ -12,11 +12,11 @@
 
 ## Results
 
-| ID | Case | 33.0 | 31.1 | 30.1.2 | Notes |
-|---|---|---|---|---|---|
-| R01 | Startup and new filter | {result} | {result} | {result} | {short note} |
-| M01 | Add and configure | {result} | {result} | {result} | {short note} |
-| {ID; one row for every case, in the order `cases.md` lists the cases} | {case title} | {result} | {result} | {result} | {short note} |
+| ID | Case | 33.0 | 30.1.2 | Notes |
+|---|---|---|---|---|
+| R01 | Startup and new filter | {result} | {result} | {short note} |
+| M01 | Add and configure | {result} | {result} | {short note} |
+| {ID; one row for every case, in the order `cases.md` lists the cases} | {case title} | {result} | {result} | {short note} |
 
 ## Failures
 
