@@ -146,6 +146,15 @@ cmake --install build_x64 --component plugin-legacy --prefix release/Package-obs
   - Take a lock with one RAII statement: `OutputLock` for `outputMutex` and `MutexLock` for
     another pthread mutex (`locking.hpp`), and `QMutexLocker` in `AudioCapture`. Do not call
     `pthread_mutex_lock()` / `pthread_mutex_unlock()` directly.
+- Functions that run with `outputMutex` held never take it themselves, and start with
+  `outputMutex.checkHeld(__func__)`.
+  - They are the functions declared in the block of `branch-output.hpp` that starts with
+    "Functions that run with outputMutex held", the overrides of the hooks in that block, and
+    `BranchOutputFilter::setBlankingActive()`.
+  - A function that also has a thread check (`checkUiThread()` / `checkUiOrDestroyThread()`) puts
+    the hold check first and the thread check right after it.
+  - A caller that does not hold `outputMutex` calls them through a function that takes it.
+  - Declare a new function that needs `outputMutex` held in that block, with the same check.
 - The libobs hotkey mutex is outside this order, and both nestings occur:
   - libobs takes the hotkey mutex under `outputMutex` when the stop paths release the last
     reference of an output, encoder, or service (`obs_context_data_free()` →
