@@ -174,14 +174,17 @@ void BranchOutputFilter::releaseInputShowing()
 
 void BranchOutputFilter::selectVideoInputMode(obs_data_t *settings)
 {
+    outputMutex.checkHeld(__func__);
+
     auto videoSourceType = obs_data_get_string(settings, "video_source_type");
     useFilterInput = videoSourceType && !strcmp(videoSourceType, "filter_input");
 }
 
-// Caller must hold outputMutex.
 // On failure, everything created here has already been cleaned up.
 bool BranchOutputFilter::setupVideoInput(obs_data_t *, obs_video_info *ovi, const CropRect &crop)
 {
+    outputMutex.checkHeld(__func__);
+
     auto parent = obs_filter_get_parent(contextSource);
     if (!parent) {
         obs_log(LOG_ERROR, "%s: Filter source not found", qUtf8Printable(name));
@@ -253,10 +256,11 @@ bool BranchOutputFilter::setupVideoInput(obs_data_t *, obs_video_info *ovi, cons
     return true;
 }
 
-// Caller must hold outputMutex.
 // On failure, everything created here has already been cleaned up.
 bool BranchOutputFilter::setupDefaultAudio(const obs_audio_info &ai)
 {
+    outputMutex.checkHeld(__func__);
+
     // Filter pipeline's audio
     obs_log(LOG_INFO, "%s: Use filter audio for track 1", qUtf8Printable(name));
     auto audioContext = &audios[0];
@@ -277,9 +281,11 @@ bool BranchOutputFilter::setupDefaultAudio(const obs_audio_info &ai)
     return true;
 }
 
-// Caller must hold outputMutex. Safe to call on a partially built video input.
+// Safe to call on a partially built video input.
 void BranchOutputFilter::teardownVideoInput()
 {
+    outputMutex.checkHeld(__func__);
+
     if (filterVideoCapture) {
         filterVideoCapture->setActive(false);
         delete filterVideoCapture;
@@ -297,11 +303,15 @@ void BranchOutputFilter::teardownVideoInput()
 // Move the video info comparison of BranchOutputProgram into BranchOutput (issue #216).
 bool BranchOutputFilter::isVideoInputOutdated() const
 {
+    outputMutex.checkHeld(__func__);
+
     return false;
 }
 
 void BranchOutputFilter::setBlankingActive(bool active, bool muteAudio, obs_source_t *parent)
 {
+    outputMutex.checkHeld(__func__);
+
     if (!parent) {
         parent = obs_filter_get_parent(contextSource);
     }
@@ -376,6 +386,8 @@ bool BranchOutputFilter::evaluateBlanking(obs_data_t *settings)
 
 BranchOutput::BlankingState BranchOutputFilter::getBlankingState() const
 {
+    outputMutex.checkHeld(__func__);
+
     if (!blankingOutputActive) {
         return BLANKING_STATE_NONE;
     }
