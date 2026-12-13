@@ -1703,10 +1703,10 @@ void OutputTableRow::update()
         } else {
             // Blanking suffix for status text
             QString blankSuffix;
-            auto blankingState = branchOutput->getBlankingState();
-            if (blankingState == BranchOutput::BLANKING_STATE_VIDEO_AND_AUDIO) {
+            auto controlState = branchOutput->getOutputControlState();
+            if (controlState.blanking == BranchOutput::BLANKING_STATE_VIDEO_AND_AUDIO) {
                 blankSuffix = QTStr("Status.BlankMutedSuffix");
-            } else if (blankingState == BranchOutput::BLANKING_STATE_VIDEO) {
+            } else if (controlState.blanking == BranchOutput::BLANKING_STATE_VIDEO) {
                 blankSuffix = QTStr("Status.BlankSuffix");
             }
 
@@ -1738,10 +1738,10 @@ void OutputTableRow::update()
                     status->setTheme("good", "text-success");
                     status->setIconShow(StatusCell::StatusIcon::STATUS_ICON_RECORDING);
                 }
-                status->setSplitRecordingButtonShow(branchOutput->canSplitRecording());
-                status->setPauseRecordingButtonShow(!paused && branchOutput->canPauseRecording());
-                status->setUnpauseRecordingButtonShow(paused && branchOutput->canPauseRecording());
-                status->setAddChapterToRecordingButtonShow(branchOutput->canAddChapterToRecording());
+                status->setSplitRecordingButtonShow(controlState.canSplit);
+                status->setPauseRecordingButtonShow(!paused && controlState.canPause);
+                status->setUnpauseRecordingButtonShow(paused && controlState.canPause);
+                status->setAddChapterToRecordingButtonShow(controlState.canAddChapter);
                 status->setSaveReplayBufferButtonShow(false);
                 break;
             case ROW_OUTPUT_REPLAY_BUFFER:
@@ -1912,9 +1912,8 @@ void OutputTableRow::reset()
     uint64_t startCount = 0;
     uint64_t bytesStartCount = 0;
 
-    pthread_mutex_lock(&branchOutput->outputMutex);
     {
-        OBSMutexAutoUnlock locked(&branchOutput->outputMutex);
+        OutputLock locked(branchOutput->outputMutex);
 
         switch (outputType) {
         case ROW_OUTPUT_STREAMING:

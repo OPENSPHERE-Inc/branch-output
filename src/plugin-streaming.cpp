@@ -23,6 +23,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 #include "plugin-support.h"
 #include "branch-output.hpp"
+#include "locking.hpp"
 #include "utils.hpp"
 
 #define FTL_PROTOCOL "ftl"
@@ -40,6 +41,8 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 obs_data_t *BranchOutput::createStreamingSettings(obs_data_t *settings, size_t index)
 {
+    outputMutex.checkHeld(__func__);
+
     auto streamingSettings = obs_data_create();
     auto propNameFormat = getIndexedPropNameFormat(index);
 
@@ -77,6 +80,9 @@ obs_data_t *BranchOutput::createStreamingSettings(obs_data_t *settings, size_t i
 
 bool BranchOutput::createStreamingOutput(obs_data_t *settings, size_t index)
 {
+    outputMutex.checkHeld(__func__);
+    checkUiThread(__func__);
+
     if (!isStreamingEnabled(settings, index)) {
         return false;
     }
@@ -119,6 +125,9 @@ bool BranchOutput::createStreamingOutput(obs_data_t *settings, size_t index)
 
 void BranchOutput::startStreamingOutput(size_t index)
 {
+    outputMutex.checkHeld(__func__);
+    checkUiThread(__func__);
+
     if (!streamings[index].output) {
         return;
     }
@@ -233,6 +242,9 @@ void BranchOutput::startStreamingOutput(size_t index)
 
 void BranchOutput::stopStreamingOutput(size_t index)
 {
+    outputMutex.checkHeld(__func__);
+    checkUiOrDestroyThread(__func__);
+
     if (streamings[index].output && streamings[index].active) {
         releaseInputShowing();
         obs_output_stop(streamings[index].output);
@@ -258,16 +270,14 @@ void BranchOutput::stopStreamingOutput(size_t index)
 
 void BranchOutput::reconnectStreamingOutput(size_t index)
 {
-    pthread_mutex_lock(&outputMutex);
-    {
-        OBSMutexAutoUnlock locked(&outputMutex);
+    outputMutex.checkHeld(__func__);
+    checkUiThread(__func__);
 
-        if (streamings[index].active) {
-            obs_output_stop(streamings[index].output);
+    if (streamings[index].active) {
+        obs_output_stop(streamings[index].output);
 
-            if (!obs_output_start(streamings[index].output)) {
-                obs_log(LOG_ERROR, "%s (%zu): Reconnect streaming output failed", qUtf8Printable(name), index);
-            }
+        if (!obs_output_start(streamings[index].output)) {
+            obs_log(LOG_ERROR, "%s (%zu): Reconnect streaming output failed", qUtf8Printable(name), index);
         }
     }
 }
@@ -331,18 +341,21 @@ bool BranchOutput::someStreamingsStarting()
 
 bool BranchOutput::someStreamingsAwaitingReconnectTimeout()
 {
-    pthread_mutex_lock(&outputMutex);
-    {
-        OBSMutexAutoUnlock locked(&outputMutex);
+    outputMutex.checkHeld(__func__);
 
-        for (size_t i = 0; i < MAX_SERVICES; i++) {
-            if (streamings[i].active && streamings[i].output && obs_output_reconnecting(streamings[i].output) &&
-                !reconnectAttemptingTimedOut(i)) {
-                return true;
-            }
+    for (size_t i = 0; i < MAX_SERVICES; i++) {
+        if (streamings[i].active && streamings[i].output && obs_output_reconnecting(streamings[i].output) &&
+            !reconnectAttemptingTimedOut(i)) {
+            return true;
         }
     }
     return false;
+}
+
+bool BranchOutput::isAwaitingReconnectTimeout()
+{
+    OutputLock locked(outputMutex);
+    return someStreamingsAwaitingReconnectTimeout();
 }
 
 int BranchOutput::countEnabledStreamings(obs_data_t *settings)
@@ -358,6 +371,8 @@ int BranchOutput::countEnabledStreamings(obs_data_t *settings)
 
 int BranchOutput::countAliveStreamings()
 {
+    outputMutex.checkHeld(__func__);
+
     int count = 0;
     for (size_t i = 0; i < MAX_SERVICES; i++) {
         if (streamings[i].output && obs_output_active(streamings[i].output)) {
@@ -369,6 +384,8 @@ int BranchOutput::countAliveStreamings()
 
 int BranchOutput::countActiveStreamings()
 {
+    outputMutex.checkHeld(__func__);
+
     int count = 0;
     for (size_t i = 0; i < MAX_SERVICES; i++) {
         if (streamings[i].active) {
@@ -376,6 +393,18 @@ int BranchOutput::countActiveStreamings()
         }
     }
     return count;
+}
+
+bool BranchOutput::anyStreamingAlive()
+{
+    OutputLock locked(outputMutex);
+    return countAliveStreamings() > 0;
+}
+
+bool BranchOutput::anyStreamingActive()
+{
+    OutputLock locked(outputMutex);
+    return countActiveStreamings() > 0;
 }
 
 bool BranchOutput::hasEnabledStreamings(obs_data_t *settings)
@@ -406,13 +435,14 @@ bool BranchOutput::isStreamingEnabled(obs_data_t *settings, size_t index)
     return !!strlen(obs_data_get_string(settings, qUtf8Printable(propNameFormat.arg("server"))));
 }
 
-// Internal helper: caller must hold outputMutex.
 // Caller must call ensureInfrastructure() before this function to set up
 // the view, video/audio encoders, and related infrastructure.
 // Note: stopStreamingOutput() sets streamings[i].output to nullptr, so stopped slots
 // are always recreated with fresh settings via createStreamingOutput().
 bool BranchOutput::createAndStartStreamingOutputs(obs_data_t *settings)
 {
+    outputMutex.checkHeld(__func__);
+
     if (!isStreamingGroupEnabled(settings)) {
         return false;
     }
@@ -435,11 +465,11 @@ bool BranchOutput::createAndStartStreamingOutputs(obs_data_t *settings)
     return countActiveStreamings() > 0;
 }
 
-// Internal helper: caller must hold outputMutex.
 // Returns true if all streamings have stopped.
-// Note: stopStreamingOutput() called within assumes outputMutex is already held.
 bool BranchOutput::stopAllStreamingOutputsGracefully()
 {
+    outputMutex.checkHeld(__func__);
+
     for (size_t i = 0; i < MAX_SERVICES; i++) {
         stopSingleStreamingOutputGracefully(i);
     }
@@ -448,22 +478,16 @@ bool BranchOutput::stopAllStreamingOutputsGracefully()
 
 bool BranchOutput::startStreamingIndividual(obs_data_t *applied)
 {
-    pthread_mutex_lock(&pluginMutex);
     {
-        OBSMutexAutoUnlock pluginLocked(&pluginMutex);
+        OutputLock locked(outputMutex);
 
-        pthread_mutex_lock(&outputMutex);
-        {
-            OBSMutexAutoUnlock outputLocked(&outputMutex);
+        if (!ensureInfrastructure(applied)) {
+            return false;
+        }
 
-            if (!ensureInfrastructure(applied)) {
-                return false;
-            }
-
-            if (!createAndStartStreamingOutputs(applied)) {
-                releaseInfrastructureIfIdle();
-                return false;
-            }
+        if (!createAndStartStreamingOutputs(applied)) {
+            releaseInfrastructureIfIdle();
+            return false;
         }
     }
     return true;
@@ -471,61 +495,49 @@ bool BranchOutput::startStreamingIndividual(obs_data_t *applied)
 
 bool BranchOutput::stopStreamingIndividual()
 {
-    pthread_mutex_lock(&pluginMutex);
     {
-        OBSMutexAutoUnlock pluginLocked(&pluginMutex);
+        OutputLock locked(outputMutex);
 
-        pthread_mutex_lock(&outputMutex);
-        {
-            OBSMutexAutoUnlock outputLocked(&outputMutex);
+        streamingIndividualStopping = true;
 
-            streamingIndividualStopping = true;
-
-            if (!stopAllStreamingOutputsGracefully()) {
-                return true;
-            }
-
-            streamingIndividualStopping = false;
-
-            releaseInfrastructureIfIdle();
+        if (!stopAllStreamingOutputsGracefully()) {
+            return true;
         }
+
+        streamingIndividualStopping = false;
+
+        releaseInfrastructureIfIdle();
     }
     return true;
 }
 
 bool BranchOutput::startSingleStreamingIndividual(obs_data_t *applied, size_t index)
 {
-    pthread_mutex_lock(&pluginMutex);
     {
-        OBSMutexAutoUnlock pluginLocked(&pluginMutex);
+        OutputLock locked(outputMutex);
 
-        pthread_mutex_lock(&outputMutex);
-        {
-            OBSMutexAutoUnlock outputLocked(&outputMutex);
+        if (!ensureInfrastructure(applied)) {
+            return false;
+        }
 
-            if (!ensureInfrastructure(applied)) {
-                return false;
-            }
+        if (!isStreamingGroupEnabled(applied) || !isStreamingEnabled(applied, index)) {
+            releaseInfrastructureIfIdle();
+            return false;
+        }
 
-            if (!isStreamingGroupEnabled(applied) || !isStreamingEnabled(applied, index)) {
-                releaseInfrastructureIfIdle();
-                return false;
-            }
+        if (streamings[index].active) {
+            return false;
+        }
 
-            if (streamings[index].active) {
-                return false;
-            }
+        if (!streamings[index].output) {
+            createStreamingOutput(applied, index);
+        }
 
-            if (!streamings[index].output) {
-                createStreamingOutput(applied, index);
-            }
+        startStreamingOutput(index);
 
-            startStreamingOutput(index);
-
-            if (!streamings[index].active) {
-                releaseInfrastructureIfIdle();
-                return false;
-            }
+        if (!streamings[index].active) {
+            releaseInfrastructureIfIdle();
+            return false;
         }
     }
     return true;
@@ -536,29 +548,24 @@ bool BranchOutput::startSingleStreamingIndividual(obs_data_t *applied, size_t in
 // was taken during the current tick via `anyStopped |= stopSingleStreamingIndividual(i)`.
 bool BranchOutput::stopSingleStreamingIndividual(size_t index)
 {
-    pthread_mutex_lock(&pluginMutex);
     {
-        OBSMutexAutoUnlock pluginLocked(&pluginMutex);
+        OutputLock locked(outputMutex);
 
-        pthread_mutex_lock(&outputMutex);
-        {
-            OBSMutexAutoUnlock outputLocked(&outputMutex);
-
-            if (!stopSingleStreamingOutputGracefully(index)) {
-                return true; // reconnecting, will retry next tick
-            }
-
-            releaseInfrastructureIfIdle();
+        if (!stopSingleStreamingOutputGracefully(index)) {
+            return true; // reconnecting, will retry next tick
         }
+
+        releaseInfrastructureIfIdle();
     }
     return true;
 }
 
-// Internal helper: caller must hold outputMutex.
 // Returns true if the stream at the given index has stopped.
 // Returns false if the stream is still waiting for reconnect timeout.
 bool BranchOutput::stopSingleStreamingOutputGracefully(size_t index)
 {
+    outputMutex.checkHeld(__func__);
+
     if (index >= MAX_SERVICES) {
         return true;
     }

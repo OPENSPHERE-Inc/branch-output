@@ -71,17 +71,15 @@ static std::shared_ptr<const QList<BranchOutputInfo>> outputListSnapshot;
 
 static std::shared_ptr<const QList<BranchOutputInfo>> loadOutputListSnapshot()
 {
-    pthread_mutex_lock(&outputListSnapshotMutex);
-    OBSMutexAutoUnlock locked(&outputListSnapshotMutex);
+    MutexLock locked(&outputListSnapshotMutex);
     return outputListSnapshot;
 }
 
 void publishOutputListSnapshot(QList<BranchOutputInfo> snapshot)
 {
     auto shared = std::make_shared<const QList<BranchOutputInfo>>(std::move(snapshot));
-    pthread_mutex_lock(&outputListSnapshotMutex);
     {
-        OBSMutexAutoUnlock locked(&outputListSnapshotMutex);
+        MutexLock locked(&outputListSnapshotMutex);
         outputListSnapshot = std::move(shared);
     }
 }
@@ -90,8 +88,6 @@ BranchOutputStatusDock *loadStatusDock()
 {
     return statusDock.load();
 }
-
-pthread_mutex_t pluginMutex;
 
 //--- BranchOutputFilter class ---//
 
@@ -178,14 +174,17 @@ void BranchOutputFilter::releaseInputShowing()
 
 void BranchOutputFilter::selectVideoInputMode(obs_data_t *settings)
 {
+    outputMutex.checkHeld(__func__);
+
     auto videoSourceType = obs_data_get_string(settings, "video_source_type");
     useFilterInput = videoSourceType && !strcmp(videoSourceType, "filter_input");
 }
 
-// Caller must hold outputMutex.
 // On failure, everything created here has already been cleaned up.
 bool BranchOutputFilter::setupVideoInput(obs_data_t *, obs_video_info *ovi, const CropRect &crop)
 {
+    outputMutex.checkHeld(__func__);
+
     auto parent = obs_filter_get_parent(contextSource);
     if (!parent) {
         obs_log(LOG_ERROR, "%s: Filter source not found", qUtf8Printable(name));
@@ -257,10 +256,11 @@ bool BranchOutputFilter::setupVideoInput(obs_data_t *, obs_video_info *ovi, cons
     return true;
 }
 
-// Caller must hold outputMutex.
 // On failure, everything created here has already been cleaned up.
 bool BranchOutputFilter::setupDefaultAudio(const obs_audio_info &ai)
 {
+    outputMutex.checkHeld(__func__);
+
     // Filter pipeline's audio
     obs_log(LOG_INFO, "%s: Use filter audio for track 1", qUtf8Printable(name));
     auto audioContext = &audios[0];
@@ -281,9 +281,11 @@ bool BranchOutputFilter::setupDefaultAudio(const obs_audio_info &ai)
     return true;
 }
 
-// Caller must hold outputMutex. Safe to call on a partially built video input.
+// Safe to call on a partially built video input.
 void BranchOutputFilter::teardownVideoInput()
 {
+    outputMutex.checkHeld(__func__);
+
     if (filterVideoCapture) {
         filterVideoCapture->setActive(false);
         delete filterVideoCapture;
@@ -301,11 +303,15 @@ void BranchOutputFilter::teardownVideoInput()
 // Move the video info comparison of BranchOutputProgram into BranchOutput (issue #216).
 bool BranchOutputFilter::isVideoInputOutdated() const
 {
+    outputMutex.checkHeld(__func__);
+
     return false;
 }
 
 void BranchOutputFilter::setBlankingActive(bool active, bool muteAudio, obs_source_t *parent)
 {
+    outputMutex.checkHeld(__func__);
+
     if (!parent) {
         parent = obs_filter_get_parent(contextSource);
     }
@@ -370,9 +376,8 @@ bool BranchOutputFilter::evaluateBlanking(obs_data_t *settings)
     auto parent = obs_filter_get_parent(contextSource);
     bool visibleInProgram = sourceVisibleInProgram(parent);
 
-    pthread_mutex_lock(&outputMutex);
     {
-        OBSMutexAutoUnlock outputLocked(&outputMutex);
+        OutputLock outputLocked(outputMutex);
         setBlankingActive(!visibleInProgram, muteWhenHidden, parent);
     }
 
@@ -381,6 +386,8 @@ bool BranchOutputFilter::evaluateBlanking(obs_data_t *settings)
 
 BranchOutput::BlankingState BranchOutputFilter::getBlankingState() const
 {
+    outputMutex.checkHeld(__func__);
+
     if (!blankingOutputActive) {
         return BLANKING_STATE_NONE;
     }
@@ -626,9 +633,8 @@ obs_audio_data *BranchOutputFilter::audioFilterCallback(void *param, obs_audio_d
 {
     auto filter = fromFilterCallbackData(param);
 
-    pthread_mutex_lock(&filter->audioMutex);
     {
-        OBSMutexAutoUnlock locked(&filter->audioMutex);
+        MutexLock locked(&filter->audioMutex);
 
         for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
             auto audioContext = &filter->audios[i];
@@ -720,8 +726,6 @@ bool obs_module_load()
 
     programProxyInfo = createMainTextureProxySourceInfo();
     obs_register_source(&programProxyInfo);
-
-    pthread_mutex_init_recursive(&pluginMutex);
 
     obs_log(LOG_INFO, "Plugin loaded successfully (version %s)", PLUGIN_VERSION);
     return true;
@@ -844,9 +848,8 @@ void obs_module_unload()
 
     // Release the snapshot before destroying the dock so no dangling
     // references to output info objects remain once the dock rows are freed.
-    pthread_mutex_lock(&outputListSnapshotMutex);
     {
-        OBSMutexAutoUnlock locked(&outputListSnapshotMutex);
+        MutexLock locked(&outputListSnapshotMutex);
         outputListSnapshot.reset();
     }
 
@@ -856,8 +859,6 @@ void obs_module_unload()
 
     // Must follow the dock removal so no plugin function stays registered in Qt after unload.
     OutputStatusTable::removeAccessibilityFactory();
-
-    pthread_mutex_destroy(&pluginMutex);
 
     obs_log(LOG_INFO, "Plugin unloaded");
 }

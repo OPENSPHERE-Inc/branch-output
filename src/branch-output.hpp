@@ -31,6 +31,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include "UI/output-status-dock.hpp"
 #include "audio/audio-capture.hpp"
 #include "video/crop-rect-preview-renderer.hpp"
+#include "locking.hpp"
 #include "utils.hpp"
 
 #define FILTER_ID "osi_branch_output"
@@ -38,14 +39,6 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #define TASK_INTERVAL_MS 1000
 #define HOTKEY_BINDINGS_KEY "hotkey_bindings"
 #define RECENTLY_SETTINGS_JSON_NAME "recently.json"
-
-// Defined in plugin-main.cpp. Guards plugin-wide state shared across filter instances:
-// - Serializes OBS global API calls (obs_view, obs_encoder, obs_output creation/destruction)
-// - Protects BranchOutputFilter instance lists and cross-instance coordination
-// - Prevents concurrent infrastructure setup/teardown across multiple filter instances
-// Lock ordering: pluginMutex -> outputMutex -> audioMutex -> AppliedSettings::mutex (leaf)
-// All four mutexes are recursive — safe to re-lock from the same thread.
-extern pthread_mutex_t pluginMutex;
 
 // Defined in plugin-main.cpp. Returns nullptr while the status dock does not exist.
 BranchOutputStatusDock *loadStatusDock();
@@ -177,9 +170,6 @@ protected:
     CropRectPreviewRenderer cropPreview;
 
     // Audio context
-    // Lock ordering: always acquire in order pluginMutex -> outputMutex -> audioMutex ->
-    // AppliedSettings::mutex.
-    // Never acquire a higher-order lock while holding a lower-order one.
     pthread_mutex_t audioMutex; // Recursive mutex — protects audios[] capture pointers against audioFilterCallback
     BranchOutputAudioContext audios[MAX_AUDIO_MIXES];
 
@@ -205,7 +195,11 @@ protected:
     std::atomic<uint64_t> replayBufferStartCount{0};
 
     // Streaming context
-    pthread_mutex_t outputMutex; // Recursive mutex — safe to re-lock from same thread
+    // Lock order: outputMutex -> audioMutex -> AppliedSettings::mutex (leaf). The libobs hotkey mutex
+    // is outside this order: libobs takes it under outputMutex (the last release of an output, encoder
+    // or service, and replay_buffer creation on OBS 30.1-32.x), and hotkey callbacks take outputMutex
+    // under it (issue #183).
+    OutputMutex outputMutex;
     BranchOutputStreamingContext streamings[MAX_SERVICES];
 
     // One bit per output type: recordingActive || recordingPending, replayBufferActive and
@@ -240,15 +234,6 @@ protected:
 
     void startOutput(obs_data_t *settings, int interlockType);
     void stopOutput();
-    bool ensureInfrastructure(obs_data_t *settings);
-    void releaseInfrastructureIfIdle();
-
-    // Internal helpers (caller must hold outputMutex, and must call ensureInfrastructure() first)
-    // Returns true if any output was actually started.
-    bool createAndStartStreamingOutputs(obs_data_t *settings);
-    bool createAndStartRecordingOutputChecked(obs_data_t *settings);
-    bool createAndStartReplayBufferChecked(obs_data_t *settings, OBSWeakOutputAutoRelease &createdOutput);
-    bool stopAllStreamingOutputsGracefully();
 
     // The start helpers take the caller's applied-settings snapshot so one tick uses one copy.
     bool startStreamingIndividual(obs_data_t *applied);
@@ -271,8 +256,6 @@ protected:
     OutputTypes enabledOutputTypes(obs_data_t *settings);
     OutputTypes runningOutputTypes() const;
     OutputTypes listedOutputTypes(obs_data_t *settings);
-    // Caller must hold outputMutex, and calls this after writing a running flag. Calls no hotkey API.
-    void updateRunningOutputs();
     // UI thread, no plugin lock held.
     static void onRunningOutputsChanged(obs_weak_source_t *weak);
 
@@ -283,19 +266,82 @@ protected:
     virtual QString getInputUuid() const = 0;
     virtual void acquireInputShowing() = 0;
     virtual void releaseInputShowing() = 0;
+    virtual bool evaluateBlanking(obs_data_t *settings) = 0;
+    // True when the input passes through a source's filter chain (filter audio, filter input, blanking)
+    virtual bool hasFilterPipeline() const = 0;
 
+    struct OutputControlState {
+        BlankingState blanking = BLANKING_STATE_NONE;
+        bool canSplit = false;
+        bool canPause = false;
+        bool canAddChapter = false;
+    };
+    // Each of these functions takes outputMutex for its whole body.
+    bool anyStreamingActive();
+    bool anyStreamingAlive();
+    bool isAwaitingReconnectTimeout();
+    void suspendRecording();
+    OutputControlState getOutputControlState();
+
+    // Functions that run with outputMutex held. The caller holds outputMutex; these functions
+    // never take it themselves, start with outputMutex.checkHeld(__func__), and call no function
+    // that takes it (audioMutex and AppliedSettings::mutex may be taken in lock order). The
+    // overrides of the hooks below and BranchOutputFilter::setBlankingActive() follow the same
+    // contract. A caller that does not hold outputMutex goes through a function that takes it.
+
+    // Infrastructure
+    bool ensureInfrastructure(obs_data_t *settings);
+    void releaseInfrastructureIfIdle();
+    // Logs the crop and frame rate divider values that are not applied as set, once per snapshot.
+    void warnInvalidVideoSettings(obs_data_t *settings);
     // Infrastructure parts that depend on the input
     virtual void selectVideoInputMode(obs_data_t *settings) = 0;
     virtual bool setupVideoInput(obs_data_t *settings, obs_video_info *ovi, const CropRect &crop) = 0;
     virtual void teardownVideoInput() = 0;
     // True when OBS's video settings differ from those the current video input was built from.
-    // Caller must hold outputMutex.
     virtual bool isVideoInputOutdated() const = 0;
     virtual bool setupDefaultAudio(const obs_audio_info &ai) = 0;
-    virtual bool evaluateBlanking(obs_data_t *settings) = 0;
     virtual BlankingState getBlankingState() const = 0;
-    // True when the input passes through a source's filter chain (filter audio, filter input, blanking)
-    virtual bool hasFilterPipeline() const = 0;
+
+    // Streaming (plugin-streaming.cpp)
+    obs_data_t *createStreamingSettings(obs_data_t *settings, size_t index = 0);
+    bool createStreamingOutput(obs_data_t *settings, size_t index = 0);
+    void startStreamingOutput(size_t index = 0);
+    void stopStreamingOutput(size_t index = 0);
+    void reconnectStreamingOutput(size_t index = 0);
+    // Needs ensureInfrastructure() first. True if any streaming output is active on return.
+    bool createAndStartStreamingOutputs(obs_data_t *settings);
+    bool stopAllStreamingOutputsGracefully();
+    bool stopSingleStreamingOutputGracefully(size_t index);
+
+    // Recording (plugin-stream-recording.cpp)
+    obs_data_t *createRecordingSettings(obs_data_t *settings, bool createFolder = false);
+    void createAndStartRecordingOutput(obs_data_t *settings);
+    // Needs ensureInfrastructure() first. True if the recording is active or pending on return.
+    bool createAndStartRecordingOutputChecked(obs_data_t *settings);
+    void stopRecordingOutput(bool pending = false);
+    void restartRecordingOutput();
+
+    // Replay buffer (plugin-replay-buffer.cpp)
+    obs_data_t *createReplayBufferSettings(obs_data_t *settings);
+    // createdOutput must be empty. It receives the output this call creates; once every lock is
+    // released, the caller passes it to unregisterReplayBufferOutputHotkey().
+    void createAndStartReplayBuffer(obs_data_t *settings, OBSWeakOutputAutoRelease &createdOutput);
+    // Needs ensureInfrastructure() first. True if the replay buffer is active on return.
+    bool createAndStartReplayBufferChecked(obs_data_t *settings, OBSWeakOutputAutoRelease &createdOutput);
+    void stopReplayBufferOutput();
+
+    // Running state mirror. Call this after writing a running flag. Calls no hotkey API.
+    void updateRunningOutputs();
+
+    // Predicates
+    int countAliveStreamings();
+    int countActiveStreamings();
+    bool someStreamingsAwaitingReconnectTimeout();
+    bool canPauseRecording();
+    bool canAddChapterToRecording();
+    bool hasRecordingWrittenSinceStart();
+    bool canSplitRecording();
 
     // Hotkey synchronization. After construction, every libobs hotkey call and every access to
     // hotkeyBindingsCache, hotkeyCacheOwnedNames and hotkeyCacheUuid happens inside an
@@ -354,44 +400,23 @@ protected:
     bool isRecordingUserEnabled() const { return recordingUserEnabled.load(std::memory_order_relaxed); }
     bool isReplayBufferUserEnabled() const { return replayBufferUserEnabled.load(std::memory_order_relaxed); }
     std::optional<CropRect> calculateCrop(uint32_t srcWidth, uint32_t srcHeight, obs_data_t *settings);
-    // Logs the crop and frame rate divider values that are not applied as set, once per snapshot.
-    // Caller must hold outputMutex.
-    void warnInvalidVideoSettings(obs_data_t *settings);
     QString applyFilenameFormatArgs(const QString &format, bool noSpace);
     QString
     resolveFilenameFormat(const QString &formatOverride, obs_data_t *settings, const char *formatKey, bool noSpace);
 
     // Implemented in plugin-streaming.cpp
-    obs_data_t *createStreamingSettings(obs_data_t *settings, size_t index = 0);
-    bool createStreamingOutput(obs_data_t *settings, size_t index = 0);
-    void startStreamingOutput(size_t index = 0);
-    void stopStreamingOutput(size_t index = 0);
-    void reconnectStreamingOutput(size_t index = 0);
     bool reconnectAttemptingTimedOut(size_t index = 0);
     bool reconnectStallDetected(size_t index = 0);
     bool someStreamingsStarting();
-    bool someStreamingsAwaitingReconnectTimeout();
     int countEnabledStreamings(obs_data_t *settings);
-    int countAliveStreamings();
-    int countActiveStreamings();
     bool hasEnabledStreamings(obs_data_t *settings);
     bool isStreamingGroupEnabled(obs_data_t *settings);
     bool isStreamingEnabled(obs_data_t *settings, size_t index = 0);
-    bool stopSingleStreamingOutputGracefully(size_t index);
 
     // Implemented in plugin-stream-recording.cpp
-    obs_data_t *createRecordingSettings(obs_data_t *settings, bool createFolder = false);
     bool validateRecordingFormat(obs_data_t *settings);
-    void createAndStartRecordingOutput(obs_data_t *settings);
-    void stopRecordingOutput(bool pending = false);
-    void restartRecordingOutput();
     bool isRecordingEnabled(obs_data_t *settings);
     bool isSplitRecordingEnabled(obs_data_t *settings);
-    bool canPauseRecording();
-    bool canAddChapterToRecording();
-    // Caller must hold outputMutex.
-    bool hasRecordingWrittenSinceStart();
-    bool canSplitRecording();
     bool splitRecording();
     bool splitRecording(obs_output_t *output);
     // Caller must not hold outputMutex, and must meet the splitRecording(obs_output_t *) precondition.
@@ -401,13 +426,8 @@ protected:
     bool addChapterToRecording(QString chapterName = QString());
 
     // Implemented in plugin-replay-buffer.cpp
-    // createdOutput must be empty. It receives the output this call creates; once every lock is
-    // released, the caller passes it to unregisterReplayBufferOutputHotkey().
-    void createAndStartReplayBuffer(obs_data_t *settings, OBSWeakOutputAutoRelease &createdOutput);
-    // Caller must not hold pluginMutex, outputMutex, audioMutex or AppliedSettings::mutex.
+    // Caller must not hold outputMutex, audioMutex or AppliedSettings::mutex.
     void unregisterReplayBufferOutputHotkey(obs_weak_output_t *output);
-    void stopReplayBufferOutput();
-    obs_data_t *createReplayBufferSettings(obs_data_t *settings);
     bool isReplayBufferEnabled(obs_data_t *settings);
     bool saveReplayBuffer();
 
