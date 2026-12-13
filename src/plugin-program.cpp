@@ -186,12 +186,16 @@ void BranchOutputProgram::getSourceResolution(uint32_t &outWidth, uint32_t &outH
     }
 }
 
-void BranchOutputProgram::selectVideoInputMode(obs_data_t *) {}
+void BranchOutputProgram::selectVideoInputMode(obs_data_t *)
+{
+    outputMutex.checkHeld(__func__);
+}
 
-// Caller must hold outputMutex.
 // On failure, everything created here has already been cleaned up.
 bool BranchOutputProgram::setupVideoInput(obs_data_t *, obs_video_info *ovi, const CropRect &crop)
 {
+    outputMutex.checkHeld(__func__);
+
     obs_video_info mainInfo = {};
     if (!obs_get_video_info(&mainInfo)) {
         obs_log(LOG_ERROR, "%s: No video", qUtf8Printable(name));
@@ -237,15 +241,18 @@ bool BranchOutputProgram::setupVideoInput(obs_data_t *, obs_video_info *ovi, con
     return true;
 }
 
-// Caller must hold outputMutex. Safe to call on a partially built video input.
+// Safe to call on a partially built video input.
 void BranchOutputProgram::teardownVideoInput()
 {
+    outputMutex.checkHeld(__func__);
+
     outputProxy = nullptr;
 }
 
-// Caller must hold outputMutex.
 bool BranchOutputProgram::isVideoInputOutdated() const
 {
+    outputMutex.checkHeld(__func__);
+
     if (!videoOutput) {
         return false;
     }
@@ -258,34 +265,47 @@ bool BranchOutputProgram::isVideoInputOutdated() const
     return !sameVideoInfo(current, builtVideoInfo);
 }
 
-// Caller must hold outputMutex.
 // On failure, everything created here has already been cleaned up.
 bool BranchOutputProgram::setupDefaultAudio(const obs_audio_info &)
 {
-    obs_log(LOG_INFO, "%s: Use master audio track No.1 for track 1", qUtf8Printable(name));
-    auto audioContext = &audios[0];
-    audioContext->mixIndex = 0;
-    audioContext->audio = obs_get_audio();
-    audioContext->streaming = true;
-    audioContext->recording = true;
-    audioContext->name = QTStr("MasterTrack%1").arg(1);
+    outputMutex.checkHeld(__func__);
 
-    if (!audioContext->audio) {
+    obs_log(LOG_INFO, "%s: Use master audio track No.1 for track 1", qUtf8Printable(name));
+    auto audio = obs_get_audio();
+
+    if (!audio) {
         obs_log(LOG_ERROR, "%s: Audio creation failed", qUtf8Printable(name));
         releaseInfrastructureIfIdle();
         return false;
     }
 
+    {
+        MutexLock audioLocked(&audioMutex);
+        auto audioContext = &audios[0];
+        audioContext->mixIndex = 0;
+        audioContext->audio = audio;
+        audioContext->streaming = true;
+        audioContext->recording = true;
+        audioContext->name = QTStr("MasterTrack%1").arg(1);
+    }
+
     return true;
 }
 
-bool BranchOutputProgram::evaluateBlanking(obs_data_t *)
+BranchOutput::BlankingDecision BranchOutputProgram::decideBlanking(obs_data_t *)
 {
-    return false;
+    return {};
+}
+
+void BranchOutputProgram::applyBlanking(const BlankingDecision &)
+{
+    outputMutex.checkHeld(__func__);
 }
 
 BranchOutput::BlankingState BranchOutputProgram::getBlankingState() const
 {
+    outputMutex.checkHeld(__func__);
+
     return BLANKING_STATE_NONE;
 }
 

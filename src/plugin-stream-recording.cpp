@@ -27,6 +27,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 #include "plugin-support.h"
 #include "branch-output.hpp"
+#include "locking.hpp"
 #include "utils.hpp"
 
 static bool recordingFormatAcceptsEncoder(const QString &name, const char *recFormat, const char *encoderId)
@@ -45,6 +46,8 @@ static bool recordingFormatAcceptsEncoder(const QString &name, const char *recFo
 
 obs_data_t *BranchOutput::createRecordingSettings(obs_data_t *settings, bool createFolder)
 {
+    outputMutex.checkHeld(__func__);
+
     auto recordingSettings = obs_data_create();
     auto config = obs_frontend_get_profile_config();
 
@@ -140,6 +143,9 @@ bool BranchOutput::validateRecordingFormat(obs_data_t *settings)
 
 void BranchOutput::createAndStartRecordingOutput(obs_data_t *settings)
 {
+    outputMutex.checkHeld(__func__);
+    checkUiThread(__func__);
+
     if (!videoEncoder) {
         return;
     }
@@ -214,64 +220,208 @@ void BranchOutput::createAndStartRecordingOutput(obs_data_t *settings)
 
 void BranchOutput::stopRecordingOutput(bool pending)
 {
-    pthread_mutex_lock(&outputMutex);
-    {
-        OBSMutexAutoUnlock locked(&outputMutex);
+    outputMutex.checkHeld(__func__);
+    checkUiOrDestroyThread(__func__);
 
-        if (recordingOutput) {
+    if (recordingOutput) {
+        if (recordingActive) {
+            releaseInputShowing();
+            obs_output_stop(recordingOutput);
+        }
+    }
+    recordingOutput = nullptr;
+
+    if (recordingActive) {
+        recordingActive = false;
+        obs_log(LOG_INFO, "%s: Stopping recording output succeeded", qUtf8Printable(name));
+    }
+
+    recordingPending = pending;
+    recordingSettingsOverridden = false;
+    addChapterToRecordingEnabled = false;
+    splitRecordingEnabled = false;
+
+    updateRunningOutputs();
+}
+
+// FIXME: libobs pauses the shared encoders, so a streaming or replay buffer started while the
+// recording is paused gets no packets until the source returns. Suspend the recording first.
+bool BranchOutput::pauseRecordingForCollapse()
+{
+    OutputLock locked(outputMutex);
+
+    if (!recordingActive || !recordingOutput || recordingPending || countActiveStreamings() > 0) {
+        return false;
+    }
+    // A recording paused by hand stays out of the pending state. libobs keeps the paused flag of an
+    // output that stopped while paused, so only an active output counts.
+    if (obs_output_active(recordingOutput) && obs_output_paused(recordingOutput)) {
+        return false;
+    }
+
+    // libobs pauses the encoders, which the replay buffer shares, and a CPU encoder with a frame
+    // rate divisor may never finish unpausing.
+    if (replayBufferActive || (videoEncoder && obs_encoder_get_frame_rate_divisor(videoEncoder) > 1)) {
+        obs_log(
+            LOG_INFO, "%s: The source resolution is corrupted, Attempting suspend the recording output",
+            qUtf8Printable(name)
+        );
+        stopRecordingOutput(true);
+        return true;
+    }
+
+    if (obs_output_pause(recordingOutput, true)) {
+        obs_log(
+            LOG_INFO, "%s: The source resolution is corrupted, Attempting pause the recording output",
+            qUtf8Printable(name)
+        );
+        recordingPending = true;
+        updateRunningOutputs();
+        return true;
+    }
+
+    obs_log(
+        LOG_WARNING, "%s: Pausing the recording output for the collapsed source failed, Suspending it",
+        qUtf8Printable(name)
+    );
+    stopRecordingOutput(true);
+    return true;
+}
+
+void BranchOutput::suspendRecording()
+{
+    OutputLock locked(outputMutex);
+
+    if (!recordingActive || recordingPending) {
+        return;
+    }
+    stopRecordingOutput(true);
+}
+
+void BranchOutput::resumeCollapsedRecording()
+{
+    OutputLock locked(outputMutex);
+
+    if (!recordingActive || !recordingOutput || !recordingPending) {
+        return;
+    }
+
+    if (!obs_output_active(recordingOutput)) {
+        obs_log(LOG_INFO, "%s: The recording output stopped while pending, Suspending it", qUtf8Printable(name));
+        stopRecordingOutput(true);
+        return;
+    }
+
+    if (obs_output_paused(recordingOutput)) {
+        obs_output_pause(recordingOutput, false);
+    }
+    // Cleared even when not paused: an active recording left pending would hold every tick.
+    recordingPending = false;
+    updateRunningOutputs();
+}
+
+void BranchOutput::recreateSuspendedRecording(obs_data_t *settings)
+{
+    OutputLock locked(outputMutex);
+
+    if (recordingActive || !recordingPending) {
+        return;
+    }
+    createAndStartRecordingOutput(settings);
+}
+
+BranchOutput::RecordingSplitRequest BranchOutput::maintainRecordingOutput()
+{
+    RecordingSplitRequest split;
+    OutputLock locked(outputMutex);
+
+    bool recordingAlive = recordingOutput && obs_output_active(recordingOutput);
+
+    if (recordingSettingsOverridden) {
+        if (recordingActive && recordingAlive && obs_output_paused(recordingOutput)) {
+            // Recording is paused and alive: keep flag, apply it on unpause
+        } else if (recordingActive && recordingAlive && !hasRecordingWrittenSinceStart()) {
+            // Apply once written: a stop or split before the first packet leaves an empty file
+        } else {
+            recordingSettingsOverridden = false;
             if (recordingActive) {
-                releaseInputShowing();
-                obs_output_stop(recordingOutput);
+                if (recordingPending) {
+                    // Recording is pending (source collapsed): stop output so it will be
+                    // re-created with new settings when the source is uncollapsed.
+                    obs_log(
+                        LOG_INFO, "%s: Stopping recording output for settings override (pending)", qUtf8Printable(name)
+                    );
+                    stopRecordingOutput(true);
+                } else if (canSplitRecording()) {
+                    obs_log(LOG_INFO, "%s: Splitting recording for filename format change", qUtf8Printable(name));
+                    // Kept raised until finishRecordingSplit() so that a concurrent override proc
+                    // defers to the next tick.
+                    recordingSettingsOverridden = true;
+                    split.format = recordingFilenameFormatOverride;
+                    split.output = obs_output_get_ref(recordingOutput);
+                } else {
+                    obs_log(LOG_INFO, "%s: Restarting recording for filename format change", qUtf8Printable(name));
+                    restartRecordingOutput();
+                }
             }
         }
-        recordingOutput = nullptr;
-
-        if (recordingActive) {
-            recordingActive = false;
-            obs_log(LOG_INFO, "%s: Stopping recording output succeeded", qUtf8Printable(name));
+    } else if (recordingActive && !recordingAlive) {
+        if (recordingPending) {
+            obs_log(LOG_INFO, "%s: The recording output stopped while pending, Suspending it", qUtf8Printable(name));
+            stopRecordingOutput(true);
+        } else {
+            // FIXME: With no other output alive the tick skips its collapse check, so this restarts a
+            // recording while the source is collapsed. Check the collapse before restarting.
+            obs_log(LOG_INFO, "%s: Attempting reactivate the recording output", qUtf8Printable(name));
+            restartRecordingOutput();
         }
+    }
 
-        recordingPending = pending;
+    return split;
+}
+
+void BranchOutput::finishRecordingSplit(const RecordingSplitRequest &request)
+{
+    if (!request.output) {
+        return;
+    }
+
+    OutputLock locked(outputMutex);
+
+    if (recordingOutput.Get() == request.output.Get() && recordingFilenameFormatOverride == request.format) {
         recordingSettingsOverridden = false;
-        addChapterToRecordingEnabled = false;
-        splitRecordingEnabled = false;
-
-        updateRunningOutputs();
     }
 }
 
 void BranchOutput::restartRecordingOutput()
 {
-    // FIXME: Holding outputMutex across the stop / start below can deadlock with a script proc on
-    // the graphics thread. Release it before stopping; see
-    // https://github.com/OPENSPHERE-Inc/branch-output/issues/195. onIntervalTimerTimeout() already
-    // holds outputMutex (recursive) when calling this function, so unlocking only here leaves the
-    // caller's lock count nonzero and does not close the deadlock.
-    pthread_mutex_lock(&outputMutex);
-    {
-        OBSMutexAutoUnlock locked(&outputMutex);
+    outputMutex.checkHeld(__func__);
+    checkUiThread(__func__);
 
-        if (recordingActive && recordingOutput) {
-            // Re-create recording settings with current override values
-            auto applied = appliedSettings.get();
-            OBSDataAutoRelease newSettings = createRecordingSettings(applied);
-            if (newSettings) {
-                obs_output_update(recordingOutput, newSettings);
+    // FIXME: The stop / start below run under the caller's outputMutex and can deadlock with a
+    // script proc on the graphics thread. Stop and start after the caller releases it; see
+    // https://github.com/OPENSPHERE-Inc/branch-output/issues/195.
+    if (recordingActive && recordingOutput) {
+        // Re-create recording settings with current override values
+        auto applied = appliedSettings.get();
+        OBSDataAutoRelease newSettings = createRecordingSettings(applied);
+        if (newSettings) {
+            obs_output_update(recordingOutput, newSettings);
+        }
+
+        // FIXME: An unconsumed split request and the paused flag of an output that stopped while
+        // paused survive this stop / start, so the new run splits before its first packet and the
+        // collapse check takes it for one paused by hand. Recreate the output object instead.
+        obs_output_stop(recordingOutput);
+
+        if (obs_output_start(recordingOutput)) {
+            recordingStartCount++;
+            // mp4_output / mov_output keep their byte count across stop / start
+            if (!strcmp(obs_output_get_id(recordingOutput), "ffmpeg_muxer")) {
+                recordingBytesStartCount++;
             }
-
-            // FIXME: An unconsumed split request survives this stop / start and splits the new run
-            // before its first packet. Recreate the output object instead of restarting it.
-            obs_output_stop(recordingOutput);
-
-            if (obs_output_start(recordingOutput)) {
-                recordingStartCount++;
-                // mp4_output / mov_output keep their byte count across stop / start
-                if (!strcmp(obs_output_get_id(recordingOutput), "ffmpeg_muxer")) {
-                    recordingBytesStartCount++;
-                }
-            } else {
-                obs_log(LOG_ERROR, "%s: Restart recording output failed", qUtf8Printable(name));
-            }
+        } else {
+            obs_log(LOG_ERROR, "%s: Restart recording output failed", qUtf8Printable(name));
         }
     }
 }
@@ -297,41 +447,43 @@ bool BranchOutput::isSplitRecordingEnabled(obs_data_t *settings)
 
 bool BranchOutput::canPauseRecording()
 {
+    outputMutex.checkHeld(__func__);
+
     // Pausing recording will be disabled when some streamings are active.
     return countActiveStreamings() == 0 && !recordingPending;
 }
 
 bool BranchOutput::canAddChapterToRecording()
 {
+    outputMutex.checkHeld(__func__);
+
     return recordingActive && recordingOutput && addChapterToRecordingEnabled && !obs_output_paused(recordingOutput);
 }
 
 bool BranchOutput::hasRecordingWrittenSinceStart()
 {
+    outputMutex.checkHeld(__func__);
+
     // libobs counts a video packet before muxing it; 2 ensures the first keyframe has been muxed.
     return recordingOutput && obs_output_get_total_frames(recordingOutput) >= 2;
 }
 
 bool BranchOutput::canSplitRecording()
 {
-    pthread_mutex_lock(&outputMutex);
-    {
-        OBSMutexAutoUnlock locked(&outputMutex);
+    outputMutex.checkHeld(__func__);
 
-        // A split requested before the first packet corrupts the file, and one left unconsumed by
-        // a stopped or restarting output carries over into its next run.
-        return splitRecordingEnabled && recordingActive && recordingOutput && !recordingPending &&
-               !recordingSettingsOverridden && obs_output_active(recordingOutput) && hasRecordingWrittenSinceStart();
-    }
+    // A split requested before the first packet corrupts the file, and one left unconsumed by
+    // a stopped or restarting output carries over into its next run.
+    return splitRecordingEnabled && recordingActive && recordingOutput && !recordingPending &&
+           !recordingSettingsOverridden && obs_output_active(recordingOutput) && hasRecordingWrittenSinceStart();
 }
 
 bool BranchOutput::splitRecording()
 {
     OBSOutputAutoRelease recordingOutputRef;
 
-    pthread_mutex_lock(&outputMutex);
     {
-        OBSMutexAutoUnlock locked(&outputMutex);
+        OutputLock locked(outputMutex);
 
         if (!canSplitRecording()) {
             return false;
@@ -381,9 +533,8 @@ void BranchOutput::updateRecordingFormatAndSplit(obs_output_t *output, const QSt
 
 bool BranchOutput::pauseRecording()
 {
-    pthread_mutex_lock(&outputMutex);
     {
-        OBSMutexAutoUnlock locked(&outputMutex);
+        OutputLock locked(outputMutex);
 
         if (!recordingActive || !recordingOutput || countActiveStreamings() > 0) {
             // Can't pause when some streamings are active
@@ -402,11 +553,11 @@ bool BranchOutput::pauseRecording()
 
 bool BranchOutput::unpauseRecording()
 {
-    pthread_mutex_lock(&outputMutex);
     {
-        OBSMutexAutoUnlock locked(&outputMutex);
+        OutputLock locked(outputMutex);
 
-        if (!recordingActive || !recordingOutput) {
+        // A recording paused for a collapsed source resumes only when the source uncollapses
+        if (!recordingActive || !recordingOutput || recordingPending) {
             return false;
         }
 
@@ -416,16 +567,14 @@ bool BranchOutput::unpauseRecording()
         }
 
         obs_output_pause(recordingOutput, false);
-        recordingPending = false; // Force clear pending flag
         return true;
     }
 }
 
 bool BranchOutput::addChapterToRecording(QString chapterName)
 {
-    pthread_mutex_lock(&outputMutex);
     {
-        OBSMutexAutoUnlock locked(&outputMutex);
+        OutputLock locked(outputMutex);
 
         if (!addChapterToRecordingEnabled || !recordingActive || !recordingOutput) {
             return false;
@@ -460,9 +609,8 @@ void BranchOutput::onOverrideRecordingFilenameFormat(void *data, calldata_t *cd)
     OBSOutputAutoRelease recordingOutputRef;
     QString resolvedOverride;
 
-    pthread_mutex_lock(&filter->outputMutex);
     {
-        OBSMutexAutoUnlock locked(&filter->outputMutex);
+        OutputLock locked(filter->outputMutex);
 
         if (!format || !format[0]) {
             // Empty format -> clear override (revert to filter settings)
@@ -498,11 +646,12 @@ void BranchOutput::onOverrideRecordingFilenameFormat(void *data, calldata_t *cd)
     }
 }
 
-// Internal helper: caller must hold outputMutex.
 // Caller must call ensureInfrastructure() before this function to set up
 // the view, video/audio encoders, and related infrastructure.
 bool BranchOutput::createAndStartRecordingOutputChecked(obs_data_t *settings)
 {
+    outputMutex.checkHeld(__func__);
+
     if (!isRecordingEnabled(settings)) {
         return false;
     }
@@ -528,31 +677,25 @@ bool BranchOutput::createAndStartRecordingOutputChecked(obs_data_t *settings)
 
 bool BranchOutput::startRecordingIndividual(obs_data_t *applied)
 {
-    pthread_mutex_lock(&pluginMutex);
     {
-        OBSMutexAutoUnlock pluginLocked(&pluginMutex);
+        OutputLock locked(outputMutex);
 
-        pthread_mutex_lock(&outputMutex);
-        {
-            OBSMutexAutoUnlock outputLocked(&outputMutex);
-
-            if (!validateRecordingFormat(applied)) {
-                return false;
-            }
-
-            // ensureInfrastructure() may fail gracefully if the source is collapsed
-            // (calculateCrop returns nullopt). This is acceptable — the interval timer
-            // will retry on the next tick when the source becomes available.
-            if (!ensureInfrastructure(applied)) {
-                return false;
-            }
-
-            bool started = createAndStartRecordingOutputChecked(applied);
-            if (!started) {
-                releaseInfrastructureIfIdle();
-            }
-            return started;
+        if (!validateRecordingFormat(applied)) {
+            return false;
         }
+
+        // ensureInfrastructure() may fail gracefully if the source is collapsed
+        // (calculateCrop returns nullopt). This is acceptable — the interval timer
+        // will retry on the next tick when the source becomes available.
+        if (!ensureInfrastructure(applied)) {
+            return false;
+        }
+
+        bool started = createAndStartRecordingOutputChecked(applied);
+        if (!started) {
+            releaseInfrastructureIfIdle();
+        }
+        return started;
     }
 }
 
@@ -560,25 +703,19 @@ bool BranchOutput::stopRecordingIndividual()
 {
     bool wasActive = false;
 
-    pthread_mutex_lock(&pluginMutex);
     {
-        OBSMutexAutoUnlock pluginLocked(&pluginMutex);
+        OutputLock locked(outputMutex);
 
-        pthread_mutex_lock(&outputMutex);
-        {
-            OBSMutexAutoUnlock outputLocked(&outputMutex);
+        // Read shared state under lock to avoid data race on non-atomic booleans.
+        wasActive = recordingActive || recordingPending;
 
-            // Read shared state under lock to avoid data race on non-atomic booleans.
-            wasActive = recordingActive || recordingPending;
-
-            // stopRecordingOutput() clears recordingPending and recordingActive.
-            // If recording was in pending state (source collapsed), this simply clears the
-            // pending flag. releaseInfrastructureIfIdle() will then release shared resources
-            // if no other outputs are active. Re-enabling recording later will go through
-            // ensureInfrastructure() which will retry from a clean state.
-            stopRecordingOutput();
-            releaseInfrastructureIfIdle();
-        }
+        // stopRecordingOutput() clears recordingPending and recordingActive.
+        // If recording was in pending state (source collapsed), this simply clears the
+        // pending flag. releaseInfrastructureIfIdle() will then release shared resources
+        // if no other outputs are active. Re-enabling recording later will go through
+        // ensureInfrastructure() which will retry from a clean state.
+        stopRecordingOutput();
+        releaseInfrastructureIfIdle();
     }
     return wasActive;
 }
@@ -610,12 +747,6 @@ bool BranchOutput::onUnpauseRecordingHotkeyPressed(void *data, obs_hotkey_pair_i
     }
 
     BranchOutput *filter = fromCallbackData(data);
-
-    if (filter->recordingPending) {
-        // Block unpausing when recording is pending
-        return false;
-    }
-
     return filter->unpauseRecording();
 }
 

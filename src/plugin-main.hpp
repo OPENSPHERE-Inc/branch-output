@@ -44,14 +44,15 @@ class BranchOutputFilter : public BranchOutput {
     // UI thread only: syncIntervalTimer() creates, starts, and stops it to match intervalTimerWanted.
     QTimer *intervalTimer;
     std::atomic<bool> intervalTimerWanted;
+    // Guarded by outputMutex
     bool blankingOutputActive;
     bool blankingAudioMuted;
 
     // Crop context
-    OBSSceneAutoRelease cropScene; // Source output mode crop scene
+    OBSSceneAutoRelease cropScene; // Source output mode crop scene. Guarded by outputMutex
 
-    // Filter input mode flag
-    bool useFilterInput;
+    // Filter input mode flag. Written under outputMutex, read without a lock.
+    std::atomic<bool> useFilterInput;
 
     // Filter input video capture (captures filter input and provides proxy source for obs_view)
     FilterVideoCapture *filterVideoCapture;
@@ -71,6 +72,7 @@ class BranchOutputFilter : public BranchOutput {
     void acquireInputShowing() override;
     void releaseInputShowing() override;
     void getSourceResolution(uint32_t &outWidth, uint32_t &outHeight) override;
+    BlankingDecision decideBlanking(obs_data_t *settings) override;
 
     // Infrastructure parts that depend on the input
     void selectVideoInputMode(obs_data_t *settings) override;
@@ -78,7 +80,7 @@ class BranchOutputFilter : public BranchOutput {
     void teardownVideoInput() override;
     bool isVideoInputOutdated() const override;
     bool setupDefaultAudio(const obs_audio_info &ai) override;
-    bool evaluateBlanking(obs_data_t *settings) override;
+    void applyBlanking(const BlankingDecision &decision) override;
     BlankingState getBlankingState() const override;
     bool hasFilterPipeline() const override;
 
@@ -95,6 +97,7 @@ class BranchOutputFilter : public BranchOutput {
     void openSettings() override;
     void updateCallback(obs_data_t *settings) override;
 
+    // Caller holds outputMutex.
     void setBlankingActive(bool active, bool muteAudio, obs_source_t *parent);
 
     void syncIntervalTimer();

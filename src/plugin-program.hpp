@@ -54,6 +54,7 @@ class BranchOutputProgram : public BranchOutput {
     void acquireInputShowing() override;
     void releaseInputShowing() override;
     void getSourceResolution(uint32_t &outWidth, uint32_t &outHeight) override;
+    BlankingDecision decideBlanking(obs_data_t *settings) override;
 
     // Infrastructure parts that depend on the input
     void selectVideoInputMode(obs_data_t *settings) override;
@@ -61,7 +62,7 @@ class BranchOutputProgram : public BranchOutput {
     void teardownVideoInput() override;
     bool isVideoInputOutdated() const override;
     bool setupDefaultAudio(const obs_audio_info &ai) override;
-    bool evaluateBlanking(obs_data_t *settings) override;
+    void applyBlanking(const BlankingDecision &decision) override;
     BlankingState getBlankingState() const override;
     bool hasFilterPipeline() const override;
 
@@ -105,8 +106,8 @@ public:
 
     void attach();                   // UI thread. Idempotent.
     void detach();                   // UI thread. Idempotent.
-    void setSuspended(bool suspend); // UI thread.
-    void beginRemoval();             // UI thread. Idempotent. Precondition: attached.
+    void setSuspended(bool suspend); // UI thread. Takes no lock; calls actions.
+    void beginRemoval();             // UI thread. Idempotent. Precondition: attached. Takes no lock; calls actions.
     void openSettings() override;    // UI thread.
 
     // Caller holds a strong reference to source. Null when source is not a Program Output.

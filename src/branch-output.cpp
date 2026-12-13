@@ -141,13 +141,11 @@ BranchOutput::BranchOutput(obs_data_t *settings, obs_source_t *source, QObject *
 
     contextWeak = obs_source_get_weak_source(source);
 
-    pthread_mutex_init_recursive(&outputMutex);
     pthread_mutex_init_recursive(&audioMutex);
 }
 
 BranchOutput::~BranchOutput()
 {
-    pthread_mutex_destroy(&outputMutex);
     pthread_mutex_destroy(&audioMutex);
 }
 
@@ -271,9 +269,8 @@ void BranchOutput::AppliedSettings::replace(obs_data_t *settings)
 {
     OBSDataAutoRelease copy = duplicateSettings(settings);
 
-    pthread_mutex_lock(&mutex);
     {
-        OBSMutexAutoUnlock locked(&mutex);
+        MutexLock locked(&mutex);
         std::swap(data, copy);
     }
     // "copy" now holds the previous snapshot and is released outside the lock.
@@ -281,19 +278,20 @@ void BranchOutput::AppliedSettings::replace(obs_data_t *settings)
 
 OBSDataAutoRelease BranchOutput::AppliedSettings::get()
 {
-    pthread_mutex_lock(&mutex);
-    OBSMutexAutoUnlock locked(&mutex);
+    MutexLock locked(&mutex);
 
     obs_data_addref(data);
     return OBSDataAutoRelease(data.Get());
 }
 
-// Caller must hold outputMutex.
 // Idempotent: if infrastructure already exists, return true.
 // On failure after partial resource creation, all resources are cleaned up
 // so that the next call can retry from a clean state.
 bool BranchOutput::ensureInfrastructure(obs_data_t *settings)
 {
+    outputMutex.checkHeld(__func__);
+    checkUiThread(__func__);
+
     // FIXME: obs_reset_video() frees the mix of videoOutput (the view's, or the main mix on the direct
     // path) while no encoder is connected (an output still connecting or reconnecting), leaving videoOutput
     // and the encoder dangling. Only a Program Output detects a reset, and only one that changed the video
@@ -375,9 +373,13 @@ bool BranchOutput::ensureInfrastructure(obs_data_t *settings)
     }
 
     //--- Open audio output(s) ---//
-    // Do not use memset
-    for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
-        audios[i] = {0};
+    {
+        MutexLock audioLocked(&audioMutex);
+
+        // Do not use memset
+        for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
+            audios[i] = {0};
+        }
     }
 
     obs_audio_info ai = {0};
@@ -392,11 +394,14 @@ bool BranchOutput::ensureInfrastructure(obs_data_t *settings)
         bool multitrack = obs_data_get_bool(settings, "multitrack_audio");
 
         for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
-            auto audioContext = &audios[i];
             if (!multitrack && i > 0) {
                 // Signle track mode
                 break;
             }
+
+            // Built locally and published to audios[i] once its audio is available
+            BranchOutputAudioContext context = {};
+            auto audioContext = &context;
 
             size_t track = i + 1;
             auto propNameFormat = getIndexedPropNameFormat(track, 1);
@@ -497,6 +502,11 @@ bool BranchOutput::ensureInfrastructure(obs_data_t *settings)
                 releaseInfrastructureIfIdle();
                 return false;
             }
+
+            {
+                MutexLock audioLocked(&audioMutex);
+                audios[i] = std::move(context);
+            }
         }
     } else {
         if (!setupDefaultAudio(ai)) {
@@ -557,44 +567,42 @@ bool BranchOutput::ensureInfrastructure(obs_data_t *settings)
             continue;
         }
 
-        audioContext->encoder = obs_audio_encoder_create(
+        OBSEncoderAutoRelease encoder = obs_audio_encoder_create(
             audio_encoder_id, qUtf8Printable(audioContext->name), audio_encoder_settings, audioContext->mixIndex,
             nullptr
         );
-        if (!audioContext->encoder) {
+        if (!encoder) {
             obs_log(LOG_ERROR, "%s: Audio encoder creation failed for track %d", qUtf8Printable(name), i + 1);
             releaseInfrastructureIfIdle();
             return false;
         }
-        obs_encoder_set_audio(audioContext->encoder, audioContext->audio);
+        obs_encoder_set_audio(encoder, audioContext->audio);
+
+        {
+            MutexLock audioLocked(&audioMutex);
+            audioContext->encoder = std::move(encoder);
+        }
     }
 
     infrastructureReady = true;
 
-    evaluateBlanking(settings);
+    applyBlanking(decideBlanking(settings));
 
     return true;
 }
 
 // Start every output type that is enabled in settings and toggled on in the status dock.
 // In Individual interlock mode, only the types whose OBS counterpart output is active are started.
-// Restart running outputs with restartOutput(): stopOutput() below stops reconnecting slots directly.
+// Restart running outputs with restartOutput(): stopAllOutputs() below stops reconnecting slots directly.
 void BranchOutput::startOutput(obs_data_t *settings, int interlockType)
 {
-    // Force release references
-    stopOutput();
-
     OBSWeakOutputAutoRelease createdReplayBuffer;
 
-    pthread_mutex_lock(&outputMutex);
     {
-        OBSMutexAutoUnlock locked(&outputMutex);
+        OutputLock locked(outputMutex);
 
-        // Abort if outputs already active
-        if (countActiveStreamings() > 0 || recordingActive || replayBufferActive) {
-            obs_log(LOG_ERROR, "%s: Ignore unavailable filter", qUtf8Printable(name));
-            return;
-        }
+        // Force release references
+        stopAllOutputs();
 
         bool streamingEligible = isStreamingGroupEnabled(settings) && isAnyStreamingUserEnabled(settings);
         bool recordingEligible = isRecordingEnabled(settings) && isRecordingUserEnabled();
@@ -735,18 +743,19 @@ void BranchOutput::loadRecently(obs_data_t *settings, bool inheritCrop)
     obs_log(LOG_INFO, "Recently settings loaded");
 }
 
-// Caller must hold outputMutex.
 // Releases shared infrastructure (view, encoders, audio) if all outputs are idle.
 void BranchOutput::releaseInfrastructureIfIdle()
 {
+    outputMutex.checkHeld(__func__);
+    checkUiOrDestroyThread(__func__);
+
     // Only release if all outputs are stopped
     if (countActiveStreamings() > 0 || recordingActive || recordingPending || replayBufferActive) {
         return;
     }
 
-    pthread_mutex_lock(&audioMutex);
     {
-        OBSMutexAutoUnlock audioLocked(&audioMutex);
+        MutexLock audioLocked(&audioMutex);
 
         for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
             auto audioContext = &audios[i];
@@ -796,26 +805,78 @@ void BranchOutput::releaseInfrastructureIfIdle()
     infrastructureReady = false;
 }
 
+void BranchOutput::stopAllOutputs()
+{
+    outputMutex.checkHeld(__func__);
+
+    stopRecordingOutput();
+    stopReplayBufferOutput();
+
+    for (size_t i = 0; i < MAX_SERVICES; i++) {
+        stopStreamingOutput(i);
+    }
+
+    // Reset individual stopping flag so it does not persist across
+    // full stop/restart cycles (e.g., filter eye-icon toggle while
+    // streamingIndividualStopping is still true).
+    streamingIndividualStopping = false;
+
+    releaseInfrastructureIfIdle();
+}
+
+bool BranchOutput::advanceGracefulStop()
+{
+    outputMutex.checkHeld(__func__);
+
+    outputGracefullyStopping = true;
+
+    // Stop recording and replay buffer immediately first
+    stopRecordingOutput();
+    stopReplayBufferOutput();
+
+    if (!stopAllStreamingOutputsGracefully()) {
+        return false;
+    }
+
+    outputGracefullyStopping = false;
+    stopAllOutputs();
+    return true;
+}
+
 void BranchOutput::stopOutput()
 {
-    pthread_mutex_lock(&outputMutex);
-    {
-        OBSMutexAutoUnlock locked(&outputMutex);
+    OutputLock locked(outputMutex);
+    stopAllOutputs();
+}
 
-        stopRecordingOutput();
-        stopReplayBufferOutput();
+void BranchOutput::stopOutputGracefully()
+{
+    OutputLock locked(outputMutex);
+    advanceGracefulStop();
+}
 
-        for (size_t i = 0; i < MAX_SERVICES; i++) {
-            stopStreamingOutput(i);
-        }
+bool BranchOutput::stopOutputForRestart()
+{
+    OutputLock locked(outputMutex);
 
-        // Reset individual stopping flag so it does not persist across
-        // full stop/restart cycles (e.g., filter eye-icon toggle while
-        // streamingIndividualStopping is still true).
-        streamingIndividualStopping = false;
-
-        releaseInfrastructureIfIdle();
+    if (countActiveStreamings() == 0 && !recordingActive && !recordingPending && !replayBufferActive) {
+        return true;
     }
+
+    if (someStreamingsAwaitingReconnectTimeout()) {
+        return false;
+    }
+
+    // Latch "stopping" so that the graceful stop below stops the reconnecting slots in this tick.
+    for (size_t i = 0; i < MAX_SERVICES; i++) {
+        if (streamings[i].active && streamings[i].output && obs_output_reconnecting(streamings[i].output)) {
+            // FIXME: obs_output_stop() on a reconnecting slot can join its connect thread, blocking the UI
+            // thread under outputMutex, as in monitorStreamingSlots(). Needs a bounded / non-joining stop.
+            streamings[i].stopping = true;
+        }
+    }
+
+    return advanceGracefulStop();
 }
 
 bool BranchOutput::OutputTypes::anyStreaming() const
@@ -869,6 +930,8 @@ BranchOutput::OutputTypes BranchOutput::listedOutputTypes(obs_data_t *settings)
 
 void BranchOutput::updateRunningOutputs()
 {
+    outputMutex.checkHeld(__func__);
+
     uint32_t mask = 0;
     if (recordingActive || recordingPending) {
         mask |= RUNNING_RECORDING;
@@ -917,38 +980,98 @@ void BranchOutput::onRunningOutputsChanged(obs_weak_source_t *weak)
     }
 }
 
+BranchOutput::OutputControlState BranchOutput::getOutputControlState(RowOutputType outputType, size_t streamingIndex)
+{
+    OutputControlState state;
+
+    OutputLock locked(outputMutex);
+
+    state.blanking = getBlankingState();
+
+    // The start counts are read here, before the caller reads the output's counters: a run starting in
+    // between leaves a stale count for the row to detect, never the new count paired with the previous
+    // run's counters.
+    if (outputType == ROW_OUTPUT_STREAMING) {
+        if (streamingIndex >= MAX_SERVICES) {
+            return state;
+        }
+        auto &streaming = streamings[streamingIndex];
+        state.output = obs_output_get_ref(streaming.output);
+        state.active = streaming.active;
+        state.stopping = streaming.stopping;
+        state.startCount = streaming.startCount;
+        state.bytesStartCount = state.startCount;
+
+    } else if (outputType == ROW_OUTPUT_RECORDING) {
+        state.output = obs_output_get_ref(recordingOutput);
+        state.active = recordingActive;
+        state.pending = recordingPending;
+        state.paused = recordingOutput && obs_output_paused(recordingOutput);
+        state.canSplit = canSplitRecording();
+        state.canPause = canPauseRecording();
+        state.canAddChapter = canAddChapterToRecording();
+        state.startCount = recordingStartCount;
+        state.bytesStartCount = recordingBytesStartCount;
+
+    } else if (outputType == ROW_OUTPUT_REPLAY_BUFFER) {
+        state.output = obs_output_get_ref(replayBufferOutput);
+        state.active = replayBufferActive;
+        state.startCount = replayBufferStartCount;
+        state.bytesStartCount = state.startCount;
+    }
+
+    return state;
+}
+
+bool BranchOutput::OutputSnapshot::anyRunning() const
+{
+    return streamingActive || recordingActive || recordingPending || replayBufferActive;
+}
+
+BranchOutput::OutputSnapshot BranchOutput::takeOutputSnapshot()
+{
+    OutputSnapshot state;
+
+    OutputLock locked(outputMutex);
+
+    state.streamingActive = countActiveStreamings() > 0;
+    state.streamingAlive = countAliveStreamings() > 0;
+    for (size_t i = 0; i < MAX_SERVICES; i++) {
+        state.streamingSlotActive[i] = streamings[i].active;
+    }
+    state.streamingIndividualStopping = streamingIndividualStopping;
+    state.awaitingReconnectTimeout = someStreamingsAwaitingReconnectTimeout();
+    state.recordingActive = recordingActive;
+    state.recordingPending = recordingPending;
+    state.recordingAlive = recordingOutput && obs_output_active(recordingOutput);
+    state.replayBufferActive = replayBufferActive;
+    state.videoInputOutdated = isVideoInputOutdated();
+    state.width = width;
+    state.height = height;
+    state.activeSettings = activeSettings;
+    return state;
+}
+
+bool BranchOutput::evaluateBlanking(obs_data_t *settings)
+{
+    auto decision = decideBlanking(settings);
+    if (!decision.blankWhenHidden) {
+        return false;
+    }
+
+    {
+        OutputLock locked(outputMutex);
+        applyBlanking(decision);
+    }
+    return decision.hidden;
+}
+
 // Stop the running outputs gracefully, then start the enabled ones from the latest applied settings.
 // Stops nothing while a reconnecting slot awaits its reconnect timeout; a later tick retries.
 void BranchOutput::restartOutput(int interlockType)
 {
-    if (countActiveStreamings() > 0 || recordingActive || recordingPending || replayBufferActive) {
-        pthread_mutex_lock(&pluginMutex);
-        {
-            OBSMutexAutoUnlock pluginLocked(&pluginMutex);
-
-            pthread_mutex_lock(&outputMutex);
-            {
-                OBSMutexAutoUnlock outputLocked(&outputMutex);
-
-                if (someStreamingsAwaitingReconnectTimeout()) {
-                    return;
-                }
-
-                // Latch "stopping" so that the graceful stop below stops the reconnecting slots in this tick.
-                for (size_t i = 0; i < MAX_SERVICES; i++) {
-                    if (streamings[i].active && streamings[i].output && obs_output_reconnecting(streamings[i].output)) {
-                        streamings[i].stopping = true;
-                    }
-                }
-
-                // FIXME: obs_output_stop() on a reconnecting slot can join its connect thread, blocking the UI
-                // thread under these locks, as in onIntervalTimerTimeout(). Needs a bounded / non-joining stop.
-                stopOutputGracefully();
-            }
-        }
-        if (outputGracefullyStopping) {
-            return;
-        }
+    if (!stopOutputForRestart()) {
+        return;
     }
 
     auto applied = appliedSettings.get();
@@ -959,9 +1082,8 @@ void BranchOutput::restartOutput(int interlockType)
 
 void BranchOutput::setAudioCapturesActive(bool active)
 {
-    pthread_mutex_lock(&audioMutex);
     {
-        OBSMutexAutoUnlock locked(&audioMutex);
+        MutexLock locked(&audioMutex);
 
         for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
             auto audioContext = &audios[i];
@@ -1002,9 +1124,11 @@ void BranchOutput::onIntervalTimerTimeout()
     auto *dock = loadStatusDock();
     auto interlockType = dock ? dock->getInterlockType() : INTERLOCK_TYPE_ALWAYS_ON;
     auto sourceEnabled = obs_source_enabled(contextSource);
-    auto streamingActive = countActiveStreamings() > 0;
+    // The output state below is read from this copy only: no check follows an action of the same tick
+    // that may change the fields the check reads.
+    auto state = takeOutputSnapshot();
 
-    if (!streamingActive && !recordingActive && !recordingPending && !replayBufferActive) {
+    if (!state.anyRunning()) {
         // Evaluate start condition
         if (!isInputAvailable()) {
             // Ignore when source in no longer exists in frontend
@@ -1069,9 +1193,6 @@ void BranchOutput::onIntervalTimerTimeout()
 
     } else {
         // Evaluate stop or restart condition
-        auto streamingAlive = countAliveStreamings() > 0;
-        auto recordingAlive = recordingOutput && obs_output_active(recordingOutput);
-
         if (sourceEnabled) {
             if (someStreamingsStarting()) {
                 return;
@@ -1085,13 +1206,7 @@ void BranchOutput::onIntervalTimerTimeout()
 
             // Must run before anything below reuses the infrastructure. The stop is graceful because a
             // streaming slot is usually reconnecting here; a later idle tick rebuilds the infrastructure.
-            bool videoInputOutdated;
-            pthread_mutex_lock(&outputMutex);
-            {
-                OBSMutexAutoUnlock outputLocked(&outputMutex);
-                videoInputOutdated = isVideoInputOutdated();
-            }
-            if (videoInputOutdated) {
+            if (state.videoInputOutdated) {
                 obs_log(LOG_INFO, "%s: OBS video settings changed, Attempting restart", qUtf8Printable(name));
                 stopOutputGracefully();
                 return;
@@ -1102,12 +1217,12 @@ void BranchOutput::onIntervalTimerTimeout()
             // Guarded by streamingIndividualStopping to prevent starting slots while
             // a graceful stop is still in progress.
             auto startEligibleStreamings = [&]() -> bool {
-                if (streamingIndividualStopping) {
+                if (state.streamingIndividualStopping) {
                     return false;
                 }
                 bool anyStarted = false;
                 for (size_t i = 0; i < MAX_SERVICES; i++) {
-                    if (isStreamingUserEnabled(i) && !streamings[i].active && isStreamingEnabled(settings, i) &&
+                    if (isStreamingUserEnabled(i) && !state.streamingSlotActive[i] && isStreamingEnabled(settings, i) &&
                         isStreamingGroupEnabled(settings)) {
                         if (startSingleStreamingIndividual(settings, i)) {
                             anyStarted = true;
@@ -1119,14 +1234,7 @@ void BranchOutput::onIntervalTimerTimeout()
 
             // Decide the restart before any start below: an individual start reuses the running
             // infrastructure, which leaves activeSettings at the snapshot it was built from.
-            OBSData builtSettings;
-            bool settingsChanged;
-            pthread_mutex_lock(&outputMutex);
-            {
-                OBSMutexAutoUnlock outputLocked(&outputMutex);
-                builtSettings = activeSettings;
-                settingsChanged = builtSettings.Get() != applied.Get();
-            }
+            bool settingsChanged = state.activeSettings.Get() != applied.Get();
 
             // Check interlock condition
             if (interlockType == INTERLOCK_TYPE_ALWAYS_OFF) {
@@ -1168,13 +1276,13 @@ void BranchOutput::onIntervalTimerTimeout()
                 // Only checks the OBS frontend state here; user toggle (per-output checkbox)
                 // is handled separately in the common per-output toggle block below.
                 bool anyStopped = false;
-                if (!obs_frontend_streaming_active() && streamingActive) {
+                if (!obs_frontend_streaming_active() && state.streamingActive) {
                     anyStopped |= stopStreamingIndividual();
                 }
-                if (!obs_frontend_recording_active() && (recordingActive || recordingPending)) {
+                if (!obs_frontend_recording_active() && (state.recordingActive || state.recordingPending)) {
                     anyStopped |= stopRecordingIndividual();
                 }
-                if (!obs_frontend_replay_buffer_active() && replayBufferActive) {
+                if (!obs_frontend_replay_buffer_active() && state.replayBufferActive) {
                     anyStopped |= stopReplayBufferIndividual();
                 }
                 if (anyStopped) {
@@ -1187,12 +1295,12 @@ void BranchOutput::onIntervalTimerTimeout()
                     if (obs_frontend_streaming_active()) {
                         anyStarted |= startEligibleStreamings();
                     }
-                    if (isRecordingUserEnabled() && obs_frontend_recording_active() && !recordingActive &&
-                        !recordingPending && isRecordingEnabled(settings)) {
+                    if (isRecordingUserEnabled() && obs_frontend_recording_active() && !state.recordingActive &&
+                        !state.recordingPending && isRecordingEnabled(settings)) {
                         anyStarted |= startRecordingIndividual(settings);
                     }
-                    if (isReplayBufferUserEnabled() && obs_frontend_replay_buffer_active() && !replayBufferActive &&
-                        isReplayBufferEnabled(settings)) {
+                    if (isReplayBufferUserEnabled() && obs_frontend_replay_buffer_active() &&
+                        !state.replayBufferActive && isReplayBufferEnabled(settings)) {
                         anyStarted |= startReplayBufferIndividual(settings);
                     }
                     if (anyStarted) {
@@ -1211,14 +1319,14 @@ void BranchOutput::onIntervalTimerTimeout()
             {
                 bool anyStopped = false;
                 for (size_t i = 0; i < MAX_SERVICES; i++) {
-                    if (!isStreamingUserEnabled(i) && streamings[i].active) {
+                    if (!isStreamingUserEnabled(i) && state.streamingSlotActive[i]) {
                         anyStopped |= stopSingleStreamingIndividual(i);
                     }
                 }
-                if (!isRecordingUserEnabled() && (recordingActive || recordingPending)) {
+                if (!isRecordingUserEnabled() && (state.recordingActive || state.recordingPending)) {
                     anyStopped |= stopRecordingIndividual();
                 }
-                if (!isReplayBufferUserEnabled() && replayBufferActive) {
+                if (!isReplayBufferUserEnabled() && state.replayBufferActive) {
                     anyStopped |= stopReplayBufferIndividual();
                 }
                 if (anyStopped) {
@@ -1229,19 +1337,19 @@ void BranchOutput::onIntervalTimerTimeout()
             // Retry graceful streaming stop if still in progress.
             // Placed after per-output toggle stops so recording/replay buffer stops
             // are not blocked during streaming graceful stop.
-            if (streamingIndividualStopping) {
+            if (state.streamingIndividualStopping) {
                 stopStreamingIndividual();
                 return;
             }
 
-            bool restartDeferred = settingsChanged && someStreamingsAwaitingReconnectTimeout();
+            bool restartDeferred = settingsChanged && state.awaitingReconnectTimeout;
             // The running outputs stay built from activeSettings until the restart, so a blanking, audio
             // muting, or crop change applied meanwhile takes effect only at the restart. A collapse
-            // meanwhile does not suspend the recording, and an uncollapse does not re-create a suspended
-            // one: the restart would cut a re-created recording short, and only a re-creation undoes a
-            // suspension.
+            // meanwhile neither pauses nor suspends the recording, and an uncollapse does not re-create a
+            // suspended one: the restart would cut a re-created recording short, and only a re-creation
+            // undoes a suspension.
             if (restartDeferred) {
-                settings = builtSettings;
+                settings = state.activeSettings;
             }
             if (settingsChanged && !restartDeferred) {
                 // Settings has been changed
@@ -1255,10 +1363,11 @@ void BranchOutput::onIntervalTimerTimeout()
                 // the interlock condition holds, so no recheck is needed here.
                 bool anyStarted = false;
                 anyStarted |= startEligibleStreamings();
-                if (isRecordingUserEnabled() && !recordingActive && !recordingPending && isRecordingEnabled(settings)) {
+                if (isRecordingUserEnabled() && !state.recordingActive && !state.recordingPending &&
+                    isRecordingEnabled(settings)) {
                     anyStarted |= startRecordingIndividual(settings);
                 }
-                if (isReplayBufferUserEnabled() && !replayBufferActive && isReplayBufferEnabled(settings)) {
+                if (isReplayBufferUserEnabled() && !state.replayBufferActive && isReplayBufferEnabled(settings)) {
                     anyStarted |= startReplayBufferIndividual(settings);
                 }
                 if (anyStarted) {
@@ -1266,7 +1375,7 @@ void BranchOutput::onIntervalTimerTimeout()
                 }
             }
 
-            if (streamingAlive || recordingAlive || recordingPending || replayBufferActive) {
+            if (state.streamingAlive || state.recordingAlive || state.recordingPending || state.replayBufferActive) {
                 // Monitoring source
                 // Resolve input resolution based on video source type
                 uint32_t sourceWidth;
@@ -1285,14 +1394,14 @@ void BranchOutput::onIntervalTimerTimeout()
                 // Avoid restart storms while hidden; resolution will be re-evaluated when visible again.
                 bool skipResolutionRestart = inputHidden;
 
-                if (!skipResolutionRestart && (width != sourceWidth || height != sourceHeight)) {
+                if (!skipResolutionRestart && (state.width != sourceWidth || state.height != sourceHeight)) {
                     // Source resolution was changed
                     bool sourceCollapsed = (sourceWidth == 0 || sourceHeight == 0);
                     bool cropCollapse = !calculateCrop(sourceWidth, sourceHeight, settings);
 
                     if (!sourceCollapsed && !cropCollapse) {
                         if (!obs_data_get_bool(settings, "keep_output_base_resolution")) {
-                            if (someStreamingsAwaitingReconnectTimeout()) {
+                            if (state.awaitingReconnectTimeout) {
                                 return;
                             }
                             // Restart output when source resolution was changed.
@@ -1305,29 +1414,22 @@ void BranchOutput::onIntervalTimerTimeout()
                         }
                     } else {
                         // The source is collapsed or crop would produce 0x0
-                        if (!recordingPending && recordingActive && hasFilterPipeline() &&
+                        if (!restartDeferred && !state.recordingPending && state.recordingActive &&
+                            hasFilterPipeline() &&
                             obs_data_get_bool(settings, "suspend_recording_when_source_collapsed")) {
-                            if (!streamingActive) {
-                                // Recording only -> Pause the recording
-                                if (!obs_output_paused(recordingOutput)) {
-                                    // Don't pause when already paused manually
-                                    obs_log(
-                                        LOG_INFO,
-                                        "%s: The source resolution is corrupted, Attempting pause the recording output",
-                                        qUtf8Printable(name)
-                                    );
-                                    pauseRecording();
-                                    recordingPending = true;
+                            if (!state.streamingActive) {
+                                // Recording only -> Pause, or suspend when the recording cannot be paused
+                                if (pauseRecordingForCollapse()) {
                                     return;
                                 }
-                            } else if (!restartDeferred) {
+                            } else {
                                 // There are some streamings -> Suspend recording output
                                 obs_log(
                                     LOG_INFO,
                                     "%s: The source resolution is corrupted, Attempting suspend the recording output",
                                     qUtf8Printable(name)
                                 );
-                                stopRecordingOutput(true);
+                                suspendRecording();
                                 return;
                             }
                         } else {
@@ -1336,25 +1438,21 @@ void BranchOutput::onIntervalTimerTimeout()
                     }
                 }
 
-                if (recordingPending && sourceWidth > 0 && sourceHeight > 0 &&
+                if (state.recordingPending && sourceWidth > 0 && sourceHeight > 0 &&
                     !!calculateCrop(sourceWidth, sourceHeight, settings)) {
                     // Source is uncollapsed
                     // When recording output was pending
-                    if (recordingActive) {
+                    if (state.recordingActive) {
                         // If the recording output has already been created
                         // Unpause recording
                         obs_log(LOG_INFO, "%s: Attempting unpause the recording output", qUtf8Printable(name));
-                        unpauseRecording();
+                        resumeCollapsedRecording();
                         return;
                     } else if (!restartDeferred) {
                         // If the output has not yet been created.
                         // Create and start recording when recording output was pending.
                         obs_log(LOG_INFO, "%s: Attempting resume the recording output", qUtf8Printable(name));
-                        pthread_mutex_lock(&outputMutex);
-                        {
-                            OBSMutexAutoUnlock outputLocked(&outputMutex);
-                            createAndStartRecordingOutput(settings);
-                        }
+                        recreateSuspendedRecording(settings);
                         return;
                     }
                 }
@@ -1364,173 +1462,22 @@ void BranchOutput::onIntervalTimerTimeout()
                 return;
             }
 
-            OBSOutputAutoRelease splitOutputRef;
-            QString splitFormatOverride;
-
-            pthread_mutex_lock(&outputMutex);
-            {
-                OBSMutexAutoUnlock outputLocked(&outputMutex);
-
-                if (recordingSettingsOverridden) {
-                    if (recordingActive && recordingAlive && recordingOutput && obs_output_paused(recordingOutput)) {
-                        // Recording is paused and alive: keep flag, apply it on unpause
-                    } else if (recordingActive && recordingAlive && !hasRecordingWrittenSinceStart()) {
-                        // Apply once written: a stop or split before the first packet leaves an empty file
-                    } else {
-                        recordingSettingsOverridden = false;
-                        if (recordingActive) {
-                            if (recordingPending) {
-                                // Recording is pending (source collapsed): stop output so it will be
-                                // re-created with new settings when the source is uncollapsed.
-                                obs_log(
-                                    LOG_INFO, "%s: Stopping recording output for settings override (pending)",
-                                    qUtf8Printable(name)
-                                );
-                                stopRecordingOutput(true);
-                            } else if (canSplitRecording()) {
-                                obs_log(
-                                    LOG_INFO, "%s: Splitting recording for filename format change", qUtf8Printable(name)
-                                );
-                                // Keep raised until applied below so that a concurrent override
-                                // proc defers to the next tick.
-                                recordingSettingsOverridden = true;
-                                splitFormatOverride = recordingFilenameFormatOverride;
-                                splitOutputRef = obs_output_get_ref(recordingOutput);
-                            } else {
-                                obs_log(
-                                    LOG_INFO, "%s: Restarting recording for filename format change",
-                                    qUtf8Printable(name)
-                                );
-                                restartRecordingOutput();
-                            }
-                        }
-                    }
-                } else if (recordingActive && !recordingAlive) {
-                    // Restart recording
-                    obs_log(LOG_INFO, "%s: Attempting reactivate the recording output", qUtf8Printable(name));
-                    restartRecordingOutput();
-                }
+            auto split = maintainRecordingOutput();
+            if (split.output) {
+                updateRecordingFormatAndSplit(split.output, split.format);
+                finishRecordingSplit(split);
             }
 
-            if (splitOutputRef) {
-                updateRecordingFormatAndSplit(splitOutputRef, splitFormatOverride);
-
-                pthread_mutex_lock(&outputMutex);
-                {
-                    OBSMutexAutoUnlock outputLocked(&outputMutex);
-
-                    if (recordingOutput.Get() == splitOutputRef.Get() &&
-                        recordingFilenameFormatOverride == splitFormatOverride) {
-                        recordingSettingsOverridden = false;
-                    }
-                }
-            }
-
-            // Guard per-slot streamings[i].output access against concurrent nulling in
-            // stopStreamingOutput() / releaseInfrastructureIfIdle(). Lock order:
-            // pluginMutex -> outputMutex (matches stopOutputGracefully() and the
-            // Individual stop functions). Inner calls re-enter these recursive mutexes.
-            pthread_mutex_lock(&pluginMutex);
-            {
-                OBSMutexAutoUnlock pluginLocked(&pluginMutex);
-
-                pthread_mutex_lock(&outputMutex);
-                {
-                    OBSMutexAutoUnlock outputLocked(&outputMutex);
-
-                    for (size_t i = 0; i < MAX_SERVICES; i++) {
-                        if (!streamings[i].active || !streamings[i].output) {
-                            continue;
-                        }
-                        if (!obs_output_active(streamings[i].output) &&
-                            !obs_output_reconnecting(streamings[i].output)) {
-                            // Restart streaming
-                            obs_log(
-                                LOG_INFO, "%s (%zu): Attempting reactivate the streaming output", qUtf8Printable(name),
-                                i
-                            );
-                            reconnectStreamingOutput(i);
-                        } else if (obs_output_reconnecting(streamings[i].output) && reconnectStallDetected(i)) {
-                            // OBS internal reconnect is stalled (TCP connect or RTMP handshake hung
-                            // with no progress). obs_output_stop() must not be called directly while
-                            // reconnecting (crashes OBS), so route recovery through the crash-safe
-                            // graceful stop path. This only stops the slot; restart is performed by
-                            // a later tick's startEligibleStreamings(). Limit to one slot per tick
-                            // to avoid rapid state transitions.
-                            obs_log(
-                                LOG_WARNING, "%s (%zu): Reconnect stalled, forcing graceful restart",
-                                qUtf8Printable(name), i
-                            );
-                            // Latch "stopping" first so the graceful stop path evaluates its
-                            // reconnect-timeout gate in this tick instead of only latching. A
-                            // detected stall implies reconnectAttemptingTimedOut(), so the gate is
-                            // open.
-                            streamings[i].stopping = true;
-                            // FIXME: obs_output_stop() on a reconnecting output reaches the output
-                            // implementation's stop callback, which joins the in-flight connect
-                            // thread (rtmp_stream_stop() -> pthread_join(connect_thread)) with no
-                            // bound other than the OS connect / handshake timeout, blocking this
-                            // timer thread while pluginMutex and outputMutex are held. libobs' own
-                            // reconnect-thread join is not the blocker; reconnect_stop_event
-                            // releases it. Root-cause fix (bounded / non-joining stop) needs a
-                            // separate PR.
-                            stopSingleStreamingIndividual(i);
-                            if (streamings[i].active) {
-                                // The gate stayed closed: reconnectAttemptingAt changed after
-                                // detection, because the attempt moved on to the next retry or the
-                                // reconnect is succeeding. Nothing retries this stop, so do not
-                                // leave the latch behind.
-                                streamings[i].stopping = false;
-                                obs_log(
-                                    LOG_DEBUG, "%s (%zu): Reconnect moved on, stall stop canceled",
-                                    qUtf8Printable(name), i
-                                );
-                            }
-                            return;
-                        }
-                    }
-                }
-            }
+            monitorStreamingSlots();
 
         } else {
-            if (streamingActive || recordingActive || recordingPending || replayBufferActive) {
+            if (state.anyRunning()) {
                 // Clicked filter's "Eye" icon (Hide)
                 stopOutputGracefully();
                 return;
             }
         }
     }
-}
-
-void BranchOutput::stopOutputGracefully()
-{
-    outputGracefullyStopping = true;
-
-    // Lock out other output thread to prevent crash.
-    // Lock order: pluginMutex -> outputMutex (consistent with stopOutput() and Individual stop functions).
-    pthread_mutex_lock(&pluginMutex);
-    {
-        OBSMutexAutoUnlock pluginLocked(&pluginMutex);
-
-        pthread_mutex_lock(&outputMutex);
-        {
-            OBSMutexAutoUnlock outputLocked(&outputMutex);
-
-            // Stop recording and replay buffer immediately first (under outputMutex)
-            stopRecordingOutput();
-            stopReplayBufferOutput();
-
-            if (!stopAllStreamingOutputsGracefully()) {
-                return;
-            }
-        }
-    }
-
-    // All streaming has been stopped
-    outputGracefullyStopping = false;
-
-    // Finalize termination
-    stopOutput();
 }
 
 std::optional<CropRect> BranchOutput::calculateCrop(uint32_t srcWidth, uint32_t srcHeight, obs_data_t *settings)
@@ -1602,6 +1549,8 @@ std::optional<CropRect> BranchOutput::calculateCrop(uint32_t srcWidth, uint32_t 
 
 void BranchOutput::warnInvalidVideoSettings(obs_data_t *settings)
 {
+    outputMutex.checkHeld(__func__);
+
     if (lastCheckedSettings.Get() == settings) {
         return;
     }

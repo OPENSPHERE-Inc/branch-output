@@ -139,14 +139,53 @@ cmake --install build_x64 --component plugin-legacy --prefix release/Package-obs
 
 - OBS callbacks (video render, audio filter, video tick, signals, hotkeys) may run on threads other
   than the UI thread.
-- Recursive mutexes (`pthread_mutex_init_recursive()`): `pluginMutex` (module scope) and
-  `outputMutex` / `audioMutex` / `AppliedSettings::mutex` (per `BranchOutput`).
-  - Lock order: hotkey mutex (libobs) → `pluginMutex` → `outputMutex` → `audioMutex` →
-    `AppliedSettings::mutex` (leaf: nothing is acquired while it is held).
+- Recursive mutexes, all per `BranchOutput` (none at module scope): `outputMutex` (an
+  `OutputMutex`), `audioMutex`, and `AppliedSettings::mutex`.
+  - Lock order: `outputMutex` → `audioMutex` → `AppliedSettings::mutex` (leaf: nothing is acquired
+    while it is held).
+  - Take a lock with one RAII statement: `OutputLock` for `outputMutex` and `MutexLock` for
+    another pthread mutex (`locking.hpp`), and `QMutexLocker` in `AudioCapture`. Do not call
+    `pthread_mutex_lock()` / `pthread_mutex_unlock()` directly.
+- Actions take `outputMutex` in exactly one section (one `OutputLock` statement), and their caller
+  holds none of the plugin's mutexes.
+  - They are the functions declared in the protected block of `branch-output.hpp` that starts with
+    "Actions", the public actions (`getOutputControlState()` and those declared under "Actions" in
+    the `public:` section), and the filename format override procs.
+  - An action checks inside the section its preconditions on the state that `outputMutex` guards,
+    and returns without a change when they no longer hold; its caller decides only whether to
+    call it.
+  - Before the section, an action reads no field that `outputMutex` guards. After it, an action
+    does only what must run without the lock, such as `unregisterReplayBufferOutputHotkey()`,
+    `updateRecordingFormatAndSplit()`, and the release of the references taken in the section.
+  - An action calls no other action.
+  - Declare a new action that is not public in the protected block.
+- Functions that run with `outputMutex` held never take it themselves, and start with
+  `outputMutex.checkHeld(__func__)`.
+  - They are the functions declared in the block of `branch-output.hpp` that starts with
+    "Functions that run with outputMutex held" and those that its comment names.
+  - A function that also has a thread check (`checkUiThread()` / `checkUiOrDestroyThread()`) puts
+    the hold check first and the thread check right after it.
+  - A caller that does not hold `outputMutex` calls them through an action.
+  - Declare a new function that needs `outputMutex` held in that block, with the same check.
+- Code that runs without `outputMutex` held, such as the interval timer tick
+  (`onIntervalTimerTimeout()`), reads no field that `outputMutex` guards: it reads the output state
+  from `takeOutputSnapshot()`, `getOutputControlState()`, or atomics, and changes it through
+  actions.
+  - The tick takes its snapshot once, and no check of the tick reads a snapshot field that an
+    action earlier in the same tick may have changed. A new check in the tick keeps this order.
+- `decideBlanking()` runs both outside and inside an `outputMutex` section, so it takes no plugin
+  mutex and reads only the settings and the visibility of the input.
+- The libobs hotkey mutex is outside the lock order above, because both nestings occur: libobs
+  takes it under `outputMutex` (for example when a stop path releases the last reference of an
+  output, encoder, or service), and hotkey callbacks run under it and call actions. The two can
+  deadlock when they run on different threads at once on the same instance (#183).
 - `outputListSnapshotMutex` (module scope, non-recursive, never destroyed) guards only the
   output-list snapshot swap and is never nested with the others.
-- `audioMutex` protects the audio capture pointers against their release in
-  `releaseInfrastructureIfIdle()`; `QMutex` protects the audio buffers in `AudioCapture`.
+- An element of `audios[]` is written with both `outputMutex` and `audioMutex` held, and read with
+  either held.
+  - Create the `AudioCapture` and the audio encoder, and get the `audio_t`, into locals first, and
+    take `audioMutex` only to assign them to `audios[i]`.
+  - `QMutex` protects the audio buffers in `AudioCapture`.
 - A field that OBS signal callbacks or lock-free readers access without a lock is a `std::atomic`.
 - UI updates from other threads go through `QMetaObject::invokeMethod` with
   `Qt::QueuedConnection`.
@@ -156,6 +195,17 @@ cmake --install build_x64 --component plugin-legacy --prefix release/Package-obs
   - Program Output hotkey registration reads the profile config, so it runs on the UI thread only:
     `BranchOutputProgram::updateCallback()`, which runs on the graphics thread for a deferred
     update, queues `syncHotkeys()` to the UI thread.
+- Creating, starting, stopping, and reconnecting outputs, and building and releasing the
+  infrastructure, run on the UI thread only. The one exception is `stopOutput()`, which
+  `destroyCallback()` runs on the libobs destroy thread.
+  - No lock serializes these operations across instances: this rule, and the Qt event loop running
+    one timer tick at a time, keep the operations of different instances from overlapping.
+  - The exception can overlap a UI thread operation of another instance, so protect state shared
+    across instances that a stop path touches without relying on this rule.
+  - A new function that calls libobs for these operations starts with `checkUiThread(__func__)`
+    (create, start, reconnect, build) or `checkUiOrDestroyThread(__func__)` (stop, release).
+- The CMake option `ENABLE_LOCK_CHECKS` (default OFF) enables the checks of `locking.hpp`: the UI
+  thread rule above and `OutputMutex::checkHeld()`.
 - `runningOutputs` mirrors the running state of each output type for readers that take no lock
   (the dock rows, the hotkey sync pass, the all-slot streaming hotkey callbacks).
   - `updateRunningOutputs()` rewrites it with `outputMutex` held. It takes no lock and calls no
@@ -278,6 +328,19 @@ cmake --install build_x64 --component plugin-legacy --prefix release/Package-obs
 
 - When adding a native muxer (hybrid) format, update `getNativeMuxerOutputId()`, `getFormatExt()`,
   and `formatAcceptsCodec()` together.
+- With `suspend_recording_when_source_collapsed` on a filter, `recordingPending` holds a recording
+  back while its source is collapsed.
+  - Do not pause the recording for a collapse while a streaming slot or the replay buffer is
+    active, or while the video encoder has a frame rate divisor; suspend it
+    (`stopRecordingOutput(true)`) instead. libobs pauses the encoder, which those outputs share,
+    and an encoder with a frame rate divisor can miss the unpause and then drop all video.
+  - A handled collapse leaves the recording paused or suspended, and pending either way. When it
+    cannot be paused, suspend it; never leave it unpaused and not pending for a later tick to
+    retry.
+  - While a recording is pending, no path restarts its output, re-creates it, or unpauses it until
+    a tick sees the source back. A stop of the recording ends the pending state.
+  - When the output of a pending recording has stopped, suspend the recording instead of resuming
+    or restarting that output: libobs keeps the paused flag of an output that stopped while paused.
 
 ### Modifying Replay Buffer
 
@@ -316,6 +379,10 @@ cmake --install build_x64 --component plugin-legacy --prefix release/Package-obs
 - The row context menu and the dialogs it opens run nested event loops, during which the dock timer
   can delete the row: copy the weak reference and the name before opening the menu, and touch no
   row afterwards.
+- The dock uses only the public interface of `BranchOutput`, which declares no friend.
+  - A row reads the state of its output, the output's strong reference and the start counts
+    included, only from one `getOutputControlState()` call per update or Reset, made while a
+    strong reference to its context source is held.
 - Any path that starts a recording or replay buffer output increments, in the same `outputMutex`
   critical section and right after a successful `obs_output_start()`, each start count
   (`recordingStartCount`, `recordingBytesStartCount`, `replayBufferStartCount`) whose counters that
@@ -442,10 +509,11 @@ cmake --install build_x64 --component plugin-legacy --prefix release/Package-obs
     `startOutput()` / `stopOutput()` directly.
     - `restartOutput()` stops the outputs gracefully, and defers the restart while a reconnecting
       slot is within `RECONNECT_ATTEMPTING_TIMEOUT_NS` of its latest "reconnect" signal.
-    - A tick that defers a settings change restart reads `activeSettings` (the snapshot the running
-      outputs were built from), not the applied snapshot, and skips the individual starts, the
-      suspension of the recording for a collapsed source, and the re-creation of a suspended
-      recording; a new step in `onIntervalTimerTimeout()` decides the same for itself.
+    - A tick that defers a settings change restart reads the copy of `activeSettings` in its
+      output snapshot (the settings the running outputs were built from), not the applied
+      snapshot, and skips the individual starts, the pause or suspension of the recording for a
+      collapsed source, and the re-creation of a suspended recording; a new step in
+      `onIntervalTimerTimeout()` decides the same for itself.
     - While only a source resolution change waits, the tick reads the applied snapshot and the
       individual starts still run, because they come before the resolution check; the restart
       stops them.
@@ -489,7 +557,7 @@ cmake --install build_x64 --component plugin-legacy --prefix release/Package-obs
 - **Hotkey name strings** (`EnableFilter.<uuid>` etc.) must not be changed. Existing user assignments are matched by name.
   - Program Outputs use the same names with the UUID of their private source, and the profile's
     `[Hotkeys]` values are matched by these names as well.
-- **Never call a libobs hotkey API (including `obs_hotkey_update_atomic()`) while holding `pluginMutex` / `outputMutex` / `audioMutex` / `AppliedSettings::mutex`.** libobs invokes hotkey callbacks while holding the hotkey mutex, and some of them take `outputMutex`. `AppliedSettings::replace()` / `get()` run under the hotkey mutex and under `outputMutex`, so they must not take any other mutex or call a libobs hotkey API.
+- **Never call a libobs hotkey API (including `obs_hotkey_update_atomic()`) while holding `outputMutex` / `audioMutex` / `AppliedSettings::mutex`.** libobs invokes hotkey callbacks while holding the hotkey mutex, and some of them take `outputMutex`. `AppliedSettings::replace()` / `get()` run under the hotkey mutex and under `outputMutex`, so they must not take any other mutex or call a libobs hotkey API.
 - **Hotkey register/unregister/save/load/description updates, every access to
   `hotkeyBindingsCache` / `hotkeyCacheOwnedNames` / `hotkeyCacheUuid` other than the cache
   initialization in `BranchOutput::initializeSettings()`, and every call to `buildHotkeyName()` /

@@ -57,12 +57,6 @@ inline void strFree(char *ptr)
 }
 using OBSString = OBSPtr<char *, strFree>;
 
-inline void pthreadMutexUnlock(pthread_mutex_t *mutex)
-{
-    pthread_mutex_unlock(mutex);
-}
-using OBSMutexAutoUnlock = OBSPtr<pthread_mutex_t *, pthreadMutexUnlock>;
-
 // Imitate UI/window-basic-stats.cpp
 // themeID: until OBS 30
 // themeClasses: since OBS 31
