@@ -146,6 +146,26 @@ cmake --install build_x64 --component plugin-legacy --prefix release/Package-obs
   - Take a lock with one RAII statement: `OutputLock` for `outputMutex` and `MutexLock` for
     another pthread mutex (`locking.hpp`), and `QMutexLocker` in `AudioCapture`. Do not call
     `pthread_mutex_lock()` / `pthread_mutex_unlock()` directly.
+- Actions take `outputMutex` in exactly one section (one `OutputLock` statement), and their caller
+  holds none of the plugin's mutexes.
+  - They are the functions declared in the protected block of `branch-output.hpp` that starts with
+    "Actions", the public actions (`getOutputControlState()` and those declared under "Actions" in
+    the `public:` section), and the filename format override procs.
+  - An action checks inside the section its preconditions on the state that `outputMutex` guards,
+    and returns without a change when they no longer hold; its caller decides only whether to
+    call it.
+  - The `*Individual()` actions leave the user toggles (`isStreamingUserEnabled()` and the like) and
+    OBS's output state (`obs_frontend_streaming_active()` and the like) to their caller,
+    `onIntervalTimerTimeout()`, which checks them before the call; a toggle changed after that check
+    may take effect only at a later tick.
+    - For streaming, the caller checks only that the toggle of some slot is on
+      (`isAnyStreamingUserEnabled()`), and `startStreamingIndividual()` skips inside its section
+      the slots whose toggle is off.
+  - Before the section, an action reads no field that `outputMutex` guards. After it, an action
+    does only what must run without the lock, such as `unregisterReplayBufferOutputHotkey()`,
+    `updateRecordingFormatAndSplit()`, and the release of the references taken in the section.
+  - An action calls no other action.
+  - Declare a new action that is not public in the protected block.
 - Functions that run with `outputMutex` held never take it themselves, and start with
   `outputMutex.checkHeld(__func__)`.
   - They are the functions declared in the block of `branch-output.hpp` that starts with
@@ -153,9 +173,24 @@ cmake --install build_x64 --component plugin-legacy --prefix release/Package-obs
     `BranchOutputFilter::setBlankingActive()`.
   - A function that also has a thread check (`checkUiThread()` / `checkUiOrDestroyThread()`) puts
     the hold check first and the thread check right after it.
-  - A caller that does not hold `outputMutex` calls them through a function that takes it.
+  - A caller that does not hold `outputMutex` calls them through an action.
   - Declare a new function that needs `outputMutex` held in that block, with the same check.
-- The libobs hotkey mutex is outside this order, and both nestings occur:
+- The interval timer tick (`onIntervalTimerTimeout()`), `restartOutput()`, the status dock, the
+  hotkey callbacks, and `setSuspended()` / `beginRemoval()` / `onRemovalTick()` of
+  `BranchOutputProgram` take none of the plugin's mutexes themselves, and their callers hold none.
+  - The actions they call take `outputMutex`, and `appliedSettings.get()` takes
+    `AppliedSettings::mutex`.
+  - They read no field that `outputMutex` guards: they read the output state from
+    `takeOutputSnapshot()`, `getOutputControlState()`, or atomics, and change it through actions.
+    Do not add a read of a field that `outputMutex` guards outside a section.
+  - The tick takes its snapshot once, and no check of the tick reads a snapshot field that an
+    action earlier in the same tick may have changed. A new check in the tick keeps this order.
+- Blanking is decided by `decideBlanking()`, which takes no plugin mutex and reads only the
+  settings and the visibility of the input, and applied by `applyBlanking()`, which runs with
+  `outputMutex` held.
+  - `evaluateBlanking()` is the action that runs both; `ensureInfrastructure()` calls
+    `applyBlanking(decideBlanking(settings))` instead.
+- The libobs hotkey mutex is outside the lock order above, and both nestings occur:
   - libobs takes the hotkey mutex under `outputMutex` when the stop paths release the last
     reference of an output, encoder, or service (`obs_context_data_free()` →
     `obs_hotkeys_context_release()`), and, on OBS 30.1–32.x, when a `replay_buffer` output is
@@ -167,8 +202,12 @@ cmake --install build_x64 --component plugin-legacy --prefix release/Package-obs
     thread (#183).
 - `outputListSnapshotMutex` (module scope, non-recursive, never destroyed) guards only the
   output-list snapshot swap and is never nested with the others.
-- `audioMutex` protects the audio capture pointers against their release in
-  `releaseInfrastructureIfIdle()`; `QMutex` protects the audio buffers in `AudioCapture`.
+- An element of `audios[]` is written with both `outputMutex` and `audioMutex` held, and read with
+  either held: the output paths read it with `outputMutex`, and `audioFilterCallback()` and
+  `setAudioCapturesActive()` with `audioMutex`.
+  - Create the `AudioCapture` and the audio encoder, and get the `audio_t`, into locals first, and
+    take `audioMutex` only to assign them to `audios[i]`.
+  - `QMutex` protects the audio buffers in `AudioCapture`.
 - A field that OBS signal callbacks or lock-free readers access without a lock is a `std::atomic`.
 - UI updates from other threads go through `QMetaObject::invokeMethod` with
   `Qt::QueuedConnection`.
@@ -314,6 +353,29 @@ cmake --install build_x64 --component plugin-legacy --prefix release/Package-obs
 
 - When adding a native muxer (hybrid) format, update `getNativeMuxerOutputId()`, `getFormatExt()`,
   and `formatAcceptsCodec()` together.
+- With `suspend_recording_when_source_collapsed` on a filter, `recordingPending` holds a recording
+  back while its source is collapsed, and a pending recording writes nothing.
+  - A tick that handles a collapse pauses the recording (`pauseRecordingForCollapse()`) while no
+    streaming or replay buffer is active and the video encoder has no frame rate divisor, suspends
+    it otherwise (`stopRecordingOutput(true)`), and sets `recordingPending` either way: libobs
+    pauses the encoders, which the other outputs share, and a CPU encoder with a frame rate divisor
+    may miss the unpause, after which it drops all video and no stop of the recording completes.
+    When the recording cannot be paused (its output is inactive or `obs_output_pause()` fails), it
+    suspends the recording; it never leaves the recording unpaused and not pending to retry at a
+    later tick.
+  - While no streaming is active, a recording whose active output is paused by hand is left as it
+    is and not made pending.
+  - While a recording is pending, no path restarts its output, re-creates it, or unpauses it, until
+    a tick sees the source back and calls `resumeCollapsedRecording()` or
+    `recreateSuspendedRecording()`. A stop of the recording ends the pending state.
+  - When the output of a pending recording has stopped, suspend the recording instead of resuming
+    or restarting that output, as `maintainRecordingOutput()` and `resumeCollapsedRecording()` do:
+    libobs keeps the paused flag of an output that stopped while paused.
+  - These rules hold back a pending recording only, not every recording while the source is
+    collapsed. A recording that is not pending may still run, or be restarted by
+    `maintainRecordingOutput()`, on a tick that does not handle the collapse, such as one where
+    the recording output has stopped and no other output is alive, one where blanking hides the
+    source, or one that defers a restart.
 
 ### Modifying Replay Buffer
 
@@ -352,6 +414,10 @@ cmake --install build_x64 --component plugin-legacy --prefix release/Package-obs
 - The row context menu and the dialogs it opens run nested event loops, during which the dock timer
   can delete the row: copy the weak reference and the name before opening the menu, and touch no
   row afterwards.
+- The dock uses only the public interface of `BranchOutput`, which declares no friend.
+  - A row reads the state of its output, the output's strong reference and the start counts
+    included, only from one `getOutputControlState()` call per update or Reset, made while a
+    strong reference to its context source is held.
 - Any path that starts a recording or replay buffer output increments, in the same `outputMutex`
   critical section and right after a successful `obs_output_start()`, each start count
   (`recordingStartCount`, `recordingBytesStartCount`, `replayBufferStartCount`) whose counters that
@@ -478,10 +544,14 @@ cmake --install build_x64 --component plugin-legacy --prefix release/Package-obs
     `startOutput()` / `stopOutput()` directly.
     - `restartOutput()` stops the outputs gracefully, and defers the restart while a reconnecting
       slot is within `RECONNECT_ATTEMPTING_TIMEOUT_NS` of its latest "reconnect" signal.
-    - A tick that defers a settings change restart reads `activeSettings` (the snapshot the running
-      outputs were built from), not the applied snapshot, and skips the individual starts, the
-      suspension of the recording for a collapsed source, and the re-creation of a suspended
-      recording; a new step in `onIntervalTimerTimeout()` decides the same for itself.
+    - A tick that defers a settings change restart reads the copy of `activeSettings` in its
+      output snapshot (the settings the running outputs were built from), not the applied
+      snapshot, and skips the individual starts, the pause or suspension of the recording for a
+      collapsed source, and the re-creation of a suspended recording; a new step in
+      `onIntervalTimerTimeout()` decides the same for itself.
+      - `resumeCollapsedRecording()` still runs on such a tick when the source comes back: it
+        unpauses the recording, or suspends it when its output has stopped, and cuts no running
+        recording.
     - While only a source resolution change waits, the tick reads the applied snapshot and the
       individual starts still run, because they come before the resolution check; the restart
       stops them.

@@ -20,6 +20,14 @@ that it can affect.
   that removing it with `RemoveSourceFilter` does not crash and removes its status dock rows.
 - Verify that no memory leaks are logged on OBS shutdown.
 - Verify that mutex does not cause deadlocks.
+  - For a change to locking or threading, check the items it can affect with a build configured
+    with `-DENABLE_LOCK_CHECKS=ON`: no line containing `Lock check failed` appears in the OBS log.
+    - `build.ps1` configures with `--fresh` and cannot pass the option, so on Windows configure
+      and build with `cmake` and install each package with `--component`, as the manual steps in
+      the Windows section of `CLAUDE.md` do.
+    - Before the check, confirm that `CMakeCache.txt` in the build folder (`build_x64` on Windows)
+      has `ENABLE_LOCK_CHECKS:BOOL=ON`: the checks log nothing while no rule is broken, so a build
+      without them passes as well.
 - Verify that blanking mode does not leak video or audio unintentionally.
   - When the source is not visible in the main output (Program) and blanking is enabled, the
     Branch Output must emit a black frame (no source imagery).
@@ -106,6 +114,45 @@ that it can affect.
         and the recording that starts at the restart goes to the new path.
     - For a collapse or a return within the wait, a missing line or a check above that does not
       hold is a failure, not a reason to try again.
+- Verify, for a filter that runs only the recording with "Suspend recording when source is not
+  available" on, that collapsing the parent source pauses the recording until the source comes
+  back.
+  - Use a media source with "Loop" on as the parent source, and collapse it with its Stop hotkey
+    and bring it back with its Restart hotkey.
+  - Turn on that option and apply it before collapsing the source, and wait until the outputs
+    have restarted.
+  - Turn off "Blank output when source is not in Program", or keep the media source shown in
+    Program: while blanking hides the source, a collapse does not pause the recording.
+  - Keep "Frame Rate Divider" at "1/1 (No divider)": with a divider, a collapse suspends the
+    recording instead of pausing it.
+  - A collapse logs "The source resolution is corrupted, Attempting pause the recording output"
+    once, and the recording row shows "Paused" without its unpause button.
+  - While the source is collapsed, neither the filter's `Unpause '<name>' Recording` hotkey nor
+    the status dock's `Unpause all Branch Output recording` hotkey resumes the recording: the row
+    stays "Paused", and that pause line does not appear again.
+  - The status dock's "Unpause All Recordings" button is enabled only while a row shows its
+    unpause button. To check the button, pause the recording of another filter by hand and press
+    it: the other recording resumes, the collapsed one stays paused, and the pause line of the
+    collapse does not appear again.
+  - Bringing the source back logs "Attempting unpause the recording output", resumes the
+    recording, and the row shows "Recording" again.
+- Verify, with the media source and options of the check above, that a collapse suspends the
+  recording instead of pausing it when the filter's replay buffer runs or its video encoder has a
+  frame rate divisor.
+  - The encoder has a divisor when "Frame rate divisor set to 1/N" appears in the log as the
+    outputs start.
+    - A "Frame Rate Divider" that does not divide the canvas FPS falls back to a smaller one: 1/2
+      at 25 FPS falls back to 1/1, and without the replay buffer a collapse then pauses the
+      recording.
+  - A collapse under either condition logs "The source resolution is corrupted, Attempting
+    suspend the recording output" once and no pause line, the recording stops, and its row shows
+    "Pending".
+  - Bringing the source back logs "Attempting resume the recording output" and starts the
+    recording in a new file, which has video and audio.
+  - With x264 at 30 or 60 FPS and "Frame Rate Divider" at 1/2, collapsing the source and bringing
+    it back several times keeps OBS responsive, and every recorded file plays with video and audio.
+  - With the replay buffer running and "Frame Rate Divider" at 1/1, a replay saved after the
+    source has come back has video and audio.
 - Verify that video cropping (both relative and absolute modes) produces the correct output
   resolution and content.
 - Verify that the crop preview rectangle displays correctly and is hidden when the properties
