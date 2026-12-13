@@ -437,8 +437,6 @@ class OutputTableRow : public QObject {
     uint64_t baselineStartCount = 0;
     uint64_t baselineBytesStartCount = 0;
 
-    uint64_t currentStartCount() const;
-    uint64_t currentBytesStartCount() const;
     void update();
     void updateOutputToggle();
     void reset();

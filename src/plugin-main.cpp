@@ -263,19 +263,24 @@ bool BranchOutputFilter::setupDefaultAudio(const obs_audio_info &ai)
 
     // Filter pipeline's audio
     obs_log(LOG_INFO, "%s: Use filter audio for track 1", qUtf8Printable(name));
-    auto audioContext = &audios[0];
-    audioContext->capture = new FilterAudioCapture(qUtf8Printable(name), ai.samples_per_sec, ai.speakers, this);
-    audioContext->audio = audioContext->capture->getAudio();
-    audioContext->streaming = true;
-    audioContext->recording = true;
-    audioContext->name = audioContext->capture->getName();
+    auto capture = new FilterAudioCapture(qUtf8Printable(name), ai.samples_per_sec, ai.speakers, this);
+    auto audio = capture->getAudio();
 
-    if (!audioContext->audio) {
+    if (!audio) {
         obs_log(LOG_ERROR, "%s: Audio creation failed", qUtf8Printable(name));
-        delete audioContext->capture;
-        audioContext->capture = nullptr;
+        delete capture;
         releaseInfrastructureIfIdle();
         return false;
+    }
+
+    {
+        MutexLock audioLocked(&audioMutex);
+        auto audioContext = &audios[0];
+        audioContext->capture = capture;
+        audioContext->audio = audio;
+        audioContext->streaming = true;
+        audioContext->recording = true;
+        audioContext->name = capture->getName();
     }
 
     return true;
@@ -364,24 +369,28 @@ void BranchOutputFilter::setBlankingActive(bool active, bool muteAudio, obs_sour
     }
 }
 
-// Returns true while the input is hidden from Program and the output is blanked.
-bool BranchOutputFilter::evaluateBlanking(obs_data_t *settings)
+BranchOutput::BlankingDecision BranchOutputFilter::decideBlanking(obs_data_t *settings)
 {
-    bool blankWhenHidden = obs_data_get_bool(settings, "blank_when_not_visible");
-    if (!blankWhenHidden) {
-        return false;
+    BlankingDecision decision;
+    decision.blankWhenHidden = obs_data_get_bool(settings, "blank_when_not_visible");
+    if (!decision.blankWhenHidden) {
+        return decision;
     }
 
-    bool muteWhenHidden = obs_data_get_bool(settings, "mute_audio_when_blank");
-    auto parent = obs_filter_get_parent(contextSource);
-    bool visibleInProgram = sourceVisibleInProgram(parent);
+    decision.muteAudio = obs_data_get_bool(settings, "mute_audio_when_blank");
+    decision.hidden = !sourceVisibleInProgram(obs_filter_get_parent(contextSource));
+    return decision;
+}
 
-    {
-        OutputLock outputLocked(outputMutex);
-        setBlankingActive(!visibleInProgram, muteWhenHidden, parent);
+void BranchOutputFilter::applyBlanking(const BlankingDecision &decision)
+{
+    outputMutex.checkHeld(__func__);
+
+    if (!decision.blankWhenHidden) {
+        return;
     }
 
-    return !visibleInProgram;
+    setBlankingActive(decision.hidden, decision.muteAudio, nullptr);
 }
 
 BranchOutput::BlankingState BranchOutputFilter::getBlankingState() const
