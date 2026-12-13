@@ -1478,16 +1478,18 @@ OutputTableRow::OutputTableRow(
     // Connected before the input name is read so that no later rename is missed
     connect(branchOutput, &BranchOutput::inputNameChanged, parentCell, &ParentCell::setTextValue, Qt::QueuedConnection);
 
-    info.isFilter = obs_source_get_type(branchOutput->contextSource) == OBS_SOURCE_TYPE_FILTER;
+    auto contextSource = branchOutput->getContextSource();
+    info.isFilter = obs_source_get_type(contextSource) == OBS_SOURCE_TYPE_FILTER;
     info.sourceName = branchOutput->getInputName();
     info.sourceUuid = branchOutput->getInputUuid();
-    info.outputName = QString(obs_source_get_name(branchOutput->contextSource));
-    info.outputUuid = QString(obs_source_get_uuid(branchOutput->contextSource));
-    contextWeak = obs_source_get_weak_source(branchOutput->contextSource);
+    info.outputName = QString(obs_source_get_name(contextSource));
+    info.outputUuid = QString(obs_source_get_uuid(contextSource));
+    contextWeak = obs_source_get_weak_source(contextSource);
 
-    auto rowId = QString("%1_%2_%3").arg(info.sourceName).arg(branchOutput->name).arg(groupIndex);
+    auto filterName = branchOutput->getName();
+    auto rowId = QString("%1_%2_%3").arg(info.sourceName).arg(filterName).arg(groupIndex);
 
-    filterCell = new FilterCell(rowId, branchOutput->name, branchOutput->contextSource, parent);
+    filterCell = new FilterCell(rowId, filterName, contextSource, parent);
     parentCell->item()->setRowId(rowId);
     parentCell->setTextValue(info.sourceName);
     status = new StatusCell(rowId, QTStr("Status.Inactive"), parent);
@@ -1502,15 +1504,15 @@ OutputTableRow::OutputTableRow(
         break;
     case ROW_OUTPUT_RECORDING:
         outputName = new OutputCell(
-            rowId, QTStr("Recording"), branchOutput->isRecordingUserEnabled(), ROW_OUTPUT_RECORDING,
-            branchOutput->contextSource, parent
+            rowId, QTStr("Recording"), branchOutput->isRecordingUserEnabled(), ROW_OUTPUT_RECORDING, contextSource,
+            parent
         );
         outputName->setToolTip(QTStr("RecordingToggleTooltip"));
         break;
     case ROW_OUTPUT_REPLAY_BUFFER:
         outputName = new OutputCell(
             rowId, QTStr("ReplayBuffer"), branchOutput->isReplayBufferUserEnabled(), ROW_OUTPUT_REPLAY_BUFFER,
-            branchOutput->contextSource, parent
+            contextSource, parent
         );
         outputName->setToolTip(QTStr("ReplayBufferToggleTooltip"));
         break;
@@ -1625,69 +1627,19 @@ void OutputTableRow::updateOutputToggle()
     }
 }
 
-uint64_t OutputTableRow::currentStartCount() const
-{
-    switch (outputType) {
-    case ROW_OUTPUT_STREAMING:
-        if (streamingIndex < MAX_SERVICES) {
-            return branchOutput->streamings[streamingIndex].startCount.load();
-        }
-        return 0;
-    case ROW_OUTPUT_RECORDING:
-        return branchOutput->recordingStartCount.load();
-    case ROW_OUTPUT_REPLAY_BUFFER:
-        return branchOutput->replayBufferStartCount.load();
-    default:
-        return 0;
-    }
-}
-
-uint64_t OutputTableRow::currentBytesStartCount() const
-{
-    if (outputType == ROW_OUTPUT_RECORDING) {
-        return branchOutput->recordingBytesStartCount.load();
-    }
-    return currentStartCount();
-}
-
 // Imitate UI/window-basic-stats.cpp
 void OutputTableRow::update()
 {
     updateOutputToggle();
 
-    obs_output_t *output;
-
-    switch (outputType) {
-    case ROW_OUTPUT_STREAMING:
-        output = branchOutput->streamings[streamingIndex].output.Get();
-        break;
-    case ROW_OUTPUT_RECORDING:
-        output = branchOutput->recordingOutput.Get();
-        break;
-    case ROW_OUTPUT_REPLAY_BUFFER:
-        output = branchOutput->replayBufferOutput.Get();
-        break;
-    default:
-        output = nullptr;
-        break;
-    }
+    auto state = branchOutput->getOutputControlState(outputType, streamingIndex);
+    obs_output_t *output = state.output;
 
     // Status display
     if (output) {
-        bool reconnecting;
-        bool stopping;
-        // Only recording can be paused
-        bool paused = branchOutput->recordingOutput.Get() && obs_output_paused(branchOutput->recordingOutput.Get());
-
-        switch (outputType) {
-        case ROW_OUTPUT_STREAMING:
-            stopping = branchOutput->streamings[streamingIndex].stopping;
-            reconnecting = output && !stopping ? !obs_output_active(output) || obs_output_reconnecting(output) : false;
-            break;
-        default:
-            stopping = false;
-            reconnecting = false;
-            break;
+        bool reconnecting = false;
+        if (outputType == ROW_OUTPUT_STREAMING && !state.stopping) {
+            reconnecting = !obs_output_active(output) || obs_output_reconnecting(output);
         }
 
         if (reconnecting) {
@@ -1703,16 +1655,15 @@ void OutputTableRow::update()
         } else {
             // Blanking suffix for status text
             QString blankSuffix;
-            auto controlState = branchOutput->getOutputControlState();
-            if (controlState.blanking == BranchOutput::BLANKING_STATE_VIDEO_AND_AUDIO) {
+            if (state.blanking == BranchOutput::BLANKING_STATE_VIDEO_AND_AUDIO) {
                 blankSuffix = QTStr("Status.BlankMutedSuffix");
-            } else if (controlState.blanking == BranchOutput::BLANKING_STATE_VIDEO) {
+            } else if (state.blanking == BranchOutput::BLANKING_STATE_VIDEO) {
                 blankSuffix = QTStr("Status.BlankSuffix");
             }
 
             switch (outputType) {
             case ROW_OUTPUT_STREAMING:
-                if (stopping) {
+                if (state.stopping) {
                     status->setTextValue(QTStr("Status.Stopping"));
                     status->setTheme("", "");
                     status->setIconShow(StatusCell::StatusIcon::STATUS_ICON_NONE);
@@ -1729,7 +1680,7 @@ void OutputTableRow::update()
                 status->setSaveReplayBufferButtonShow(false);
                 break;
             case ROW_OUTPUT_RECORDING:
-                if (paused) {
+                if (state.paused) {
                     status->setTextValue(QTStr("Status.Paused") + blankSuffix);
                     status->setTheme("", "");
                     status->setIconShow(StatusCell::StatusIcon::STATUS_ICON_RECORDING_PAUSED);
@@ -1738,10 +1689,10 @@ void OutputTableRow::update()
                     status->setTheme("good", "text-success");
                     status->setIconShow(StatusCell::StatusIcon::STATUS_ICON_RECORDING);
                 }
-                status->setSplitRecordingButtonShow(controlState.canSplit);
-                status->setPauseRecordingButtonShow(!paused && controlState.canPause);
-                status->setUnpauseRecordingButtonShow(paused && controlState.canPause);
-                status->setAddChapterToRecordingButtonShow(controlState.canAddChapter);
+                status->setSplitRecordingButtonShow(state.canSplit);
+                status->setPauseRecordingButtonShow(!state.paused && state.canPause);
+                status->setUnpauseRecordingButtonShow(state.paused && state.canPause);
+                status->setAddChapterToRecordingButtonShow(state.canAddChapter);
                 status->setSaveReplayBufferButtonShow(false);
                 break;
             case ROW_OUTPUT_REPLAY_BUFFER:
@@ -1752,7 +1703,7 @@ void OutputTableRow::update()
                 status->setPauseRecordingButtonShow(false);
                 status->setUnpauseRecordingButtonShow(false);
                 status->setAddChapterToRecordingButtonShow(false);
-                status->setSaveReplayBufferButtonShow(branchOutput->replayBufferActive);
+                status->setSaveReplayBufferButtonShow(state.active);
                 break;
             default:
                 status->setTextValue(QTStr("Status.Inactive"));
@@ -1766,7 +1717,7 @@ void OutputTableRow::update()
             }
         }
     } else {
-        if (outputType == ROW_OUTPUT_REPLAY_BUFFER && branchOutput->replayBufferActive) {
+        if (outputType == ROW_OUTPUT_REPLAY_BUFFER && state.active) {
             status->setTextValue(QTStr("Status.ReplayBuffer"));
             status->setTheme("good", "text-success");
             status->setIconShow(StatusCell::StatusIcon::STATUS_ICON_REPLAY_BUFFER);
@@ -1777,7 +1728,7 @@ void OutputTableRow::update()
             status->setAddChapterToRecordingButtonShow(false);
             return;
         }
-        if (outputType == ROW_OUTPUT_RECORDING && branchOutput->recordingPending) {
+        if (outputType == ROW_OUTPUT_RECORDING && state.pending) {
             status->setTextValue(QTStr("Status.Pending"));
         } else {
             status->setTextValue(QTStr("Status.Inactive"));
@@ -1793,16 +1744,14 @@ void OutputTableRow::update()
         return;
     }
 
-    uint64_t startCount = currentStartCount();
-    if (startCount != baselineStartCount) {
+    if (state.startCount != baselineStartCount) {
         first_total = 0;
         first_dropped = 0;
-        baselineStartCount = startCount;
+        baselineStartCount = state.startCount;
     }
-    uint64_t bytesStartCount = currentBytesStartCount();
-    if (bytesStartCount != baselineBytesStartCount) {
+    if (state.bytesStartCount != baselineBytesStartCount) {
         first_bytes = 0;
-        baselineBytesStartCount = bytesStartCount;
+        baselineBytesStartCount = state.bytesStartCount;
     }
 
     uint64_t totalBytes = obs_output_get_total_bytes(output);
@@ -1908,45 +1857,20 @@ void OutputTableRow::reset()
         return;
     }
 
-    OBSOutputAutoRelease output;
-    uint64_t startCount = 0;
-    uint64_t bytesStartCount = 0;
-
-    {
-        OutputLock locked(branchOutput->outputMutex);
-
-        switch (outputType) {
-        case ROW_OUTPUT_STREAMING:
-            if (streamingIndex < MAX_SERVICES) {
-                output = obs_output_get_ref(branchOutput->streamings[streamingIndex].output);
-            }
-            break;
-        case ROW_OUTPUT_RECORDING:
-            output = obs_output_get_ref(branchOutput->recordingOutput);
-            break;
-        case ROW_OUTPUT_REPLAY_BUFFER:
-            output = obs_output_get_ref(branchOutput->replayBufferOutput);
-            break;
-        default:
-            break;
-        }
-
-        // Read before the counters: a run starting in between then leaves a stale count here for
-        // update() to detect, never the new count paired with the previous run's counters.
-        startCount = currentStartCount();
-        bytesStartCount = currentBytesStartCount();
-    }
-
-    if (!output) {
+    // The start counts are read before the counters below: a run starting in between then leaves
+    // a stale count here for update() to detect, never the new count paired with the previous
+    // run's counters.
+    auto state = branchOutput->getOutputControlState(outputType, streamingIndex);
+    if (!state.output) {
         clearStats();
         return;
     }
 
-    baselineStartCount = startCount;
-    baselineBytesStartCount = bytesStartCount;
-    first_total = obs_output_get_total_frames(output);
-    first_dropped = obs_output_get_frames_dropped(output);
-    first_bytes = obs_output_get_total_bytes(output);
+    baselineStartCount = state.startCount;
+    baselineBytesStartCount = state.bytesStartCount;
+    first_total = obs_output_get_total_frames(state.output);
+    first_dropped = obs_output_get_frames_dropped(state.output);
+    first_bytes = obs_output_get_total_bytes(state.output);
     droppedFrames->setTextValue(QString("0 / 0 (0)"), 0.0);
     if (outputType != ROW_OUTPUT_REPLAY_BUFFER) {
         megabytesSent->setTextValue(QString("0 MiB"), 0.0);
