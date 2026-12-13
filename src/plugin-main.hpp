@@ -97,6 +97,7 @@ class BranchOutputFilter : public BranchOutput {
     void openSettings() override;
     void updateCallback(obs_data_t *settings) override;
 
+    // Caller holds outputMutex.
     void setBlankingActive(bool active, bool muteAudio, obs_source_t *parent);
 
     void syncIntervalTimer();

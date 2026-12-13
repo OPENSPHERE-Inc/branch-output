@@ -162,32 +162,23 @@ cmake --install build_x64 --component plugin-legacy --prefix release/Package-obs
 - Functions that run with `outputMutex` held never take it themselves, and start with
   `outputMutex.checkHeld(__func__)`.
   - They are the functions declared in the block of `branch-output.hpp` that starts with
-    "Functions that run with outputMutex held", the overrides of the hooks in that block, and
-    `BranchOutputFilter::setBlankingActive()`.
+    "Functions that run with outputMutex held" and those that its comment names.
   - A function that also has a thread check (`checkUiThread()` / `checkUiOrDestroyThread()`) puts
     the hold check first and the thread check right after it.
   - A caller that does not hold `outputMutex` calls them through an action.
   - Declare a new function that needs `outputMutex` held in that block, with the same check.
-- The interval timer tick (`onIntervalTimerTimeout()`), `restartOutput()`, the status dock, the
-  hotkey callbacks, and `setSuspended()` / `beginRemoval()` / `onRemovalTick()` of
-  `BranchOutputProgram` take none of the plugin's mutexes themselves, and their callers hold none.
-  - They read no field that `outputMutex` guards: they read the output state from
-    `takeOutputSnapshot()`, `getOutputControlState()`, or atomics, and change it through actions.
-    Do not add a read of a field that `outputMutex` guards outside a section.
+- Code that runs without `outputMutex` held, such as the interval timer tick
+  (`onIntervalTimerTimeout()`), reads no field that `outputMutex` guards: it reads the output state
+  from `takeOutputSnapshot()`, `getOutputControlState()`, or atomics, and changes it through
+  actions.
   - The tick takes its snapshot once, and no check of the tick reads a snapshot field that an
     action earlier in the same tick may have changed. A new check in the tick keeps this order.
 - `decideBlanking()` runs both outside and inside an `outputMutex` section, so it takes no plugin
   mutex and reads only the settings and the visibility of the input.
-- The libobs hotkey mutex is outside the lock order above, and both nestings occur:
-  - libobs takes the hotkey mutex under `outputMutex` when the stop paths release the last
-    reference of an output, encoder, or service (`obs_context_data_free()` →
-    `obs_hotkeys_context_release()`), and, on OBS 30.1–32.x, when a `replay_buffer` output is
-    created.
-  - Hotkey callbacks run under the hotkey mutex, and those for pause / unpause / split / chapter /
-    save call actions that take `outputMutex`.
-  - The two nestings can deadlock when they run on different threads at once on the same instance,
-    for example with a hotkey that obs-websocket's `TriggerHotkeyByName` triggers on its worker
-    thread (#183).
+- The libobs hotkey mutex is outside the lock order above, because both nestings occur: libobs
+  takes it under `outputMutex` (for example when a stop path releases the last reference of an
+  output, encoder, or service), and hotkey callbacks run under it and call actions. The two can
+  deadlock when they run on different threads at once on the same instance (#183).
 - `outputListSnapshotMutex` (module scope, non-recursive, never destroyed) guards only the
   output-list snapshot swap and is never nested with the others.
 - An element of `audios[]` is written with both `outputMutex` and `audioMutex` held, and read with
@@ -214,10 +205,7 @@ cmake --install build_x64 --component plugin-legacy --prefix release/Package-obs
   - A new function that calls libobs for these operations starts with `checkUiThread(__func__)`
     (create, start, reconnect, build) or `checkUiOrDestroyThread(__func__)` (stop, release).
 - The CMake option `ENABLE_LOCK_CHECKS` (default OFF) enables the checks of `locking.hpp`: the UI
-  thread rule above and `OutputMutex::checkHeld()`. A violation logs a `LOG_ERROR` starting with
-  `Lock check failed` and processing continues.
-  - Check a change to locking or threading with a build that has it ON. `build.ps1` reconfigures
-    with `--fresh` and cannot pass it: configure with `cmake` and `-DENABLE_LOCK_CHECKS=ON`.
+  thread rule above and `OutputMutex::checkHeld()`.
 - `runningOutputs` mirrors the running state of each output type for readers that take no lock
   (the dock rows, the hotkey sync pass, the all-slot streaming hotkey callbacks).
   - `updateRunningOutputs()` rewrites it with `outputMutex` held. It takes no lock and calls no
@@ -526,8 +514,6 @@ cmake --install build_x64 --component plugin-legacy --prefix release/Package-obs
       snapshot, and skips the individual starts, the pause or suspension of the recording for a
       collapsed source, and the re-creation of a suspended recording; a new step in
       `onIntervalTimerTimeout()` decides the same for itself.
-      - The resume of a collapsed recording (`resumeCollapsedRecording()`) still runs on such a
-        tick.
     - While only a source resolution change waits, the tick reads the applied snapshot and the
       individual starts still run, because they come before the resolution check; the restart
       stops them.

@@ -106,8 +106,8 @@ public:
 
     void attach();                   // UI thread. Idempotent.
     void detach();                   // UI thread. Idempotent.
-    void setSuspended(bool suspend); // UI thread.
-    void beginRemoval();             // UI thread. Idempotent. Precondition: attached.
+    void setSuspended(bool suspend); // UI thread. Takes no lock; calls actions.
+    void beginRemoval();             // UI thread. Idempotent. Precondition: attached. Takes no lock; calls actions.
     void openSettings() override;    // UI thread.
 
     // Caller holds a strong reference to source. Null when source is not a Program Output.
