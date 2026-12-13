@@ -50,10 +50,7 @@ void publishOutputListSnapshot(QList<BranchOutputInfo> snapshot);
 class BranchOutput : public QObject {
     Q_OBJECT
 
-    friend class BranchOutputStatusDock;
-    friend class OutputTableRow;
-
-protected:
+public:
     enum InterlockType {
         INTERLOCK_TYPE_ALWAYS_ON,
         INTERLOCK_TYPE_STREAMING,
@@ -71,6 +68,31 @@ protected:
         BLANKING_STATE_VIDEO_AND_AUDIO,
     };
 
+    struct OutputTypes {
+        bool recording = false;
+        bool replayBuffer = false;
+        bool streaming[MAX_SERVICES] = {};
+        bool anyStreaming() const;
+    };
+
+    // The state of one status dock row, read in one outputMutex section. Move-only.
+    struct OutputControlState {
+        // Strong reference to the row's output, null when there is none
+        OBSOutputAutoRelease output;
+        bool active = false;
+        bool pending = false;  // Recording row: recordingPending
+        bool paused = false;   // Recording row
+        bool stopping = false; // Streaming row
+        bool canSplit = false;
+        bool canPause = false;
+        bool canAddChapter = false;
+        BlankingState blanking = BLANKING_STATE_NONE;
+        uint64_t startCount = 0;
+        // Recording row: recordingBytesStartCount. Other rows: same as startCount
+        uint64_t bytesStartCount = 0;
+    };
+
+protected:
     struct BranchOutputAudioContext {
         AudioCapture *capture;
         OBSEncoderAutoRelease encoder;
@@ -81,6 +103,7 @@ protected:
         QString name;
     };
 
+    // Guarded by outputMutex, except the atomics
     struct BranchOutputStreamingContext {
         OBSOutputAutoRelease output;
         OBSServiceAutoRelease service;
@@ -97,11 +120,34 @@ protected:
         OBSSignal outputStopSignal;
     };
 
-    struct OutputTypes {
-        bool recording = false;
-        bool replayBuffer = false;
-        bool streaming[MAX_SERVICES] = {};
-        bool anyStreaming() const;
+    // Copy of the outputMutex-guarded state that one interval timer tick decides from.
+    struct OutputSnapshot {
+        bool streamingActive = false;
+        bool streamingAlive = false;
+        bool streamingSlotActive[MAX_SERVICES] = {};
+        bool streamingIndividualStopping = false;
+        bool awaitingReconnectTimeout = false; // someStreamingsAwaitingReconnectTimeout()
+        bool recordingActive = false;
+        bool recordingPending = false;
+        bool recordingAlive = false; // recordingOutput is active in libobs
+        bool replayBufferActive = false;
+        bool videoInputOutdated = false;
+        uint32_t width = 0;
+        uint32_t height = 0;
+        OBSData activeSettings;
+        bool anyRunning() const;
+    };
+
+    // A filename format override to apply to the recording by a split. Move-only.
+    struct RecordingSplitRequest {
+        OBSOutputAutoRelease output; // Null when no split is due
+        QString format;
+    };
+
+    struct BlankingDecision {
+        bool blankWhenHidden = false; // Applying the decision changes nothing when false
+        bool hidden = false;          // The input is not visible in the program
+        bool muteAudio = false;
     };
 
     // Copy of the settings as they were last applied: the settings passed to the constructor
@@ -137,8 +183,8 @@ protected:
     // Snapshot warnInvalidVideoSettings() last checked; guarded by outputMutex. Held strongly for
     // the same pointer comparison as activeSettings.
     OBSData lastCheckedSettings;
-    bool outputGracefullyStopping;
-    bool streamingIndividualStopping;
+    std::atomic<bool> outputGracefullyStopping; // Written under outputMutex, read without a lock
+    bool streamingIndividualStopping;           // Guarded by outputMutex
 
     // Per-output user intent flags (persisted via save callback).
     // Atomic because setters are called from UI thread while saveCallback()
@@ -147,33 +193,33 @@ protected:
     std::atomic<bool> recordingUserEnabled;
     std::atomic<bool> replayBufferUserEnabled;
 
-    // Filter source (Do not use OBSSourceAutoRelease)
+    // Filter source, immutable after construction (Do not use OBSSourceAutoRelease)
     obs_source_t *contextSource;
     // Weak reference to contextSource, taken at construction. In info.destroy libobs may have freed
     // the source's own weak reference, so the stop paths must not call obs_source_get_weak_source().
     OBSWeakSourceAutoRelease contextWeak;
 
-    // User choosed encoder
-    OBSEncoderAutoRelease videoEncoder;
-
-    // Video context
+    // Infrastructure, guarded by outputMutex
+    OBSEncoderAutoRelease videoEncoder; // User choosed encoder
     OBSView view;
     video_t *videoOutput;
     // Set once ensureInfrastructure() has completed: videoOutput, videoEncoder and the audio
-    // contexts are usable by the outputs. Guarded by outputMutex.
+    // contexts are usable by the outputs.
     bool infrastructureReady;
     // Set while this instance owns view and the video_t obtained from it. A video_t that is not
-    // owned must be neither stopped nor removed by this instance. Guarded by outputMutex.
+    // owned must be neither stopped nor removed by this instance.
     bool videoOutputOwned;
     uint32_t width;
     uint32_t height;
+
     CropRectPreviewRenderer cropPreview;
 
-    // Audio context
-    pthread_mutex_t audioMutex; // Recursive mutex — protects audios[] capture pointers against audioFilterCallback
+    // Audio context. An element of audios[] is written with both outputMutex and audioMutex held and
+    // read with either held. Captures and encoders are created before audioMutex is taken.
+    pthread_mutex_t audioMutex; // Recursive
     BranchOutputAudioContext audios[MAX_AUDIO_MIXES];
 
-    // Recording context
+    // Recording context, guarded by outputMutex except the start counts
     bool recordingActive;
     OBSOutputAutoRelease recordingOutput;
     bool recordingPending; // Pending due to collapsed source resolution
@@ -186,7 +232,7 @@ protected:
     // Like recordingStartCount, but only for starts that restart the byte count from 0; never reset
     std::atomic<uint64_t> recordingBytesStartCount{0};
 
-    // Replay buffer context
+    // Replay buffer context, guarded by outputMutex except the start count
     bool replayBufferActive;
     OBSOutputAutoRelease replayBufferOutput;
     OBSSignal replayBufferSavedSignal;
@@ -232,10 +278,41 @@ protected:
     // once so that bindings still held by the scene collection are harvested into the cache.
     bool hotkeyHarvestPending;
 
+    virtual void getSourceResolution(uint32_t &outWidth, uint32_t &outHeight) = 0;
+    void determineOutputResolution(obs_data_t *settings, obs_video_info *ovi, const CropRect &crop);
+    void loadProfile(obs_data_t *settings);
+    void loadRecently(obs_data_t *settings, bool inheritCrop);
+
+    // The status dock rows and the hotkey groups follow listedOutputTypes(): the output types enabled
+    // in settings and the ones still running. None of these takes a lock.
+    OutputTypes enabledOutputTypes(obs_data_t *settings);
+    OutputTypes runningOutputTypes() const;
+    // UI thread, no plugin lock held.
+    static void onRunningOutputsChanged(obs_weak_source_t *weak);
+
+    // Input: what the outputs are built from
+    virtual bool validateInput() = 0;
+    virtual void acquireInputShowing() = 0;
+    virtual void releaseInputShowing() = 0;
+    // Takes no lock: reads the settings and the visibility of the input only.
+    virtual BlankingDecision decideBlanking(obs_data_t *settings) = 0;
+    // True when the input passes through a source's filter chain (filter audio, filter input, blanking)
+    virtual bool hasFilterPipeline() const = 0;
+
+    // Actions. The caller holds no plugin lock (outputMutex, audioMutex, AppliedSettings::mutex). An
+    // action takes outputMutex for exactly one section and checks inside it its preconditions on the
+    // state outputMutex guards, returning without a change when they no longer hold. Before the
+    // section it reads nothing that outputMutex guards, and after it does only what must run without
+    // the lock. An action calls no other action. The public actions and the filename format override
+    // procs follow the same contract.
     void startOutput(obs_data_t *settings, int interlockType);
     void stopOutput();
-
-    // The start helpers take the caller's applied-settings snapshot so one tick uses one copy.
+    void stopOutputGracefully();
+    // True when nothing runs on return.
+    bool stopOutputForRestart();
+    // The start helpers take the caller's applied-settings snapshot so one tick uses one copy. The
+    // *Individual() actions leave the user toggles and OBS's output state to the caller, except that
+    // startStreamingIndividual() skips the slots whose toggle is off.
     bool startStreamingIndividual(obs_data_t *applied);
     bool stopStreamingIndividual();
     bool startSingleStreamingIndividual(obs_data_t *applied, size_t index);
@@ -244,50 +321,27 @@ protected:
     bool stopRecordingIndividual();
     bool startReplayBufferIndividual(obs_data_t *applied);
     bool stopReplayBufferIndividual();
-    virtual void getSourceResolution(uint32_t &outWidth, uint32_t &outHeight) = 0;
-    void determineOutputResolution(obs_data_t *settings, obs_video_info *ovi, const CropRect &crop);
-    void loadProfile(obs_data_t *settings);
-    void loadRecently(obs_data_t *settings, bool inheritCrop);
-    void restartOutput(int interlockType);
-    void stopOutputGracefully();
-
-    // The status dock rows and the hotkey groups follow listedOutputTypes(): the output types enabled
-    // in settings and the ones still running. None of these takes a lock.
-    OutputTypes enabledOutputTypes(obs_data_t *settings);
-    OutputTypes runningOutputTypes() const;
-    OutputTypes listedOutputTypes(obs_data_t *settings);
-    // UI thread, no plugin lock held.
-    static void onRunningOutputsChanged(obs_weak_source_t *weak);
-
-    // Input: what the outputs are built from
-    virtual bool validateInput() = 0;
-    virtual bool isInputAvailable() const = 0;
-    virtual QString getInputName() const = 0;
-    virtual QString getInputUuid() const = 0;
-    virtual void acquireInputShowing() = 0;
-    virtual void releaseInputShowing() = 0;
-    virtual bool evaluateBlanking(obs_data_t *settings) = 0;
-    // True when the input passes through a source's filter chain (filter audio, filter input, blanking)
-    virtual bool hasFilterPipeline() const = 0;
-
-    struct OutputControlState {
-        BlankingState blanking = BLANKING_STATE_NONE;
-        bool canSplit = false;
-        bool canPause = false;
-        bool canAddChapter = false;
-    };
-    // Each of these functions takes outputMutex for its whole body.
-    bool anyStreamingActive();
-    bool anyStreamingAlive();
-    bool isAwaitingReconnectTimeout();
+    OutputSnapshot takeOutputSnapshot();
+    // True when blanking is enabled and the input is hidden.
+    bool evaluateBlanking(obs_data_t *settings);
+    // True when the recording has been made pending: paused, or suspended when it cannot be paused.
+    bool pauseRecordingForCollapse();
     void suspendRecording();
-    OutputControlState getOutputControlState();
+    void resumeCollapsedRecording();
+    void recreateSuspendedRecording(obs_data_t *settings);
+    // A returned split is applied with updateRecordingFormatAndSplit() and then finishRecordingSplit().
+    RecordingSplitRequest maintainRecordingOutput();
+    void finishRecordingSplit(const RecordingSplitRequest &request);
+    void monitorStreamingSlots();
+
+    // Takes no lock: stops and starts through actions.
+    void restartOutput(int interlockType);
 
     // Functions that run with outputMutex held. The caller holds outputMutex; these functions
     // never take it themselves, start with outputMutex.checkHeld(__func__), and call no function
     // that takes it (audioMutex and AppliedSettings::mutex may be taken in lock order). The
     // overrides of the hooks below and BranchOutputFilter::setBlankingActive() follow the same
-    // contract. A caller that does not hold outputMutex goes through a function that takes it.
+    // contract. A caller that does not hold outputMutex goes through an action.
 
     // Infrastructure
     bool ensureInfrastructure(obs_data_t *settings);
@@ -301,7 +355,14 @@ protected:
     // True when OBS's video settings differ from those the current video input was built from.
     virtual bool isVideoInputOutdated() const = 0;
     virtual bool setupDefaultAudio(const obs_audio_info &ai) = 0;
+    virtual void applyBlanking(const BlankingDecision &decision) = 0;
     virtual BlankingState getBlankingState() const = 0;
+
+    // All outputs
+    // Stops every output at once, reconnecting streaming slots included, and releases the infrastructure.
+    void stopAllOutputs();
+    // True when every output has stopped and the infrastructure has been released.
+    bool advanceGracefulStop();
 
     // Streaming (plugin-streaming.cpp)
     obs_data_t *createStreamingSettings(obs_data_t *settings, size_t index = 0);
@@ -389,16 +450,9 @@ protected:
     void setAudioCapturesActive(bool active);
     void saveCallback(obs_data_t *settings);
 
-    // Per-output user intent setters/getters (thread-safe via std::atomic)
-    // Streaming variants are implemented in plugin-streaming.cpp
-    void setStreamingUserEnabled(size_t index, bool enabled);
-    bool isStreamingUserEnabled(size_t index) const;
+    // Implemented in plugin-streaming.cpp
     bool isAnyStreamingUserEnabled() const;
     bool isAnyStreamingUserEnabled(obs_data_t *settings);
-    void setRecordingUserEnabled(bool enabled);
-    void setReplayBufferUserEnabled(bool enabled);
-    bool isRecordingUserEnabled() const { return recordingUserEnabled.load(std::memory_order_relaxed); }
-    bool isReplayBufferUserEnabled() const { return replayBufferUserEnabled.load(std::memory_order_relaxed); }
     std::optional<CropRect> calculateCrop(uint32_t srcWidth, uint32_t srcHeight, obs_data_t *settings);
     QString applyFilenameFormatArgs(const QString &format, bool noSpace);
     QString
@@ -417,19 +471,14 @@ protected:
     bool validateRecordingFormat(obs_data_t *settings);
     bool isRecordingEnabled(obs_data_t *settings);
     bool isSplitRecordingEnabled(obs_data_t *settings);
-    bool splitRecording();
     bool splitRecording(obs_output_t *output);
     // Caller must not hold outputMutex, and must meet the splitRecording(obs_output_t *) precondition.
     void updateRecordingFormatAndSplit(obs_output_t *output, const QString &formatOverride);
-    bool pauseRecording();
-    bool unpauseRecording();
-    bool addChapterToRecording(QString chapterName = QString());
 
     // Implemented in plugin-replay-buffer.cpp
     // Caller must not hold outputMutex, audioMutex or AppliedSettings::mutex.
     void unregisterReplayBufferOutputHotkey(obs_weak_output_t *output);
     bool isReplayBufferEnabled(obs_data_t *settings);
-    bool saveReplayBuffer();
 
     // Implemented in plugin-ui.cpp
     void addApplyButton(obs_properties_t *props, const char *propName = "apply");
@@ -469,7 +518,6 @@ protected:
     static void onOverrideReplayBufferFilenameFormat(void *data, calldata_t *cd);
     static void onOverrideRecordingFilenameFormat(void *data, calldata_t *cd);
 
-    virtual void openSettings() = 0;
     virtual void updateCallback(obs_data_t *settings) = 0;
 
     // The only conversion between an instance and the data pointer handed to OBS callbacks
@@ -491,6 +539,32 @@ public:
     ~BranchOutput();
 
     OBSDataAutoRelease getAppliedSettings() { return appliedSettings.get(); }
+    obs_source_t *getContextSource() const { return contextSource; }
+    QString getName() const { return name; }
+    OutputTypes listedOutputTypes(obs_data_t *settings);
+    // Action. Only blanking is set for ROW_OUTPUT_NONE and for a streaming slot out of range.
+    OutputControlState getOutputControlState(RowOutputType outputType, size_t streamingIndex);
+
+    virtual bool isInputAvailable() const = 0;
+    virtual QString getInputName() const = 0;
+    virtual QString getInputUuid() const = 0;
+    virtual void openSettings() = 0;
+
+    // Per-output user intent setters/getters (thread-safe via std::atomic)
+    // Streaming variants are implemented in plugin-streaming.cpp
+    void setStreamingUserEnabled(size_t index, bool enabled);
+    bool isStreamingUserEnabled(size_t index) const;
+    void setRecordingUserEnabled(bool enabled);
+    bool isRecordingUserEnabled() const { return recordingUserEnabled.load(std::memory_order_relaxed); }
+    void setReplayBufferUserEnabled(bool enabled);
+    bool isReplayBufferUserEnabled() const { return replayBufferUserEnabled.load(std::memory_order_relaxed); }
+
+    // Actions (plugin-stream-recording.cpp, plugin-replay-buffer.cpp)
+    bool splitRecording();
+    bool pauseRecording();
+    bool unpauseRecording();
+    bool addChapterToRecording(QString chapterName = QString());
+    bool saveReplayBuffer();
 
     static void pinOutputLineup(obs_data_t *settings);
 

@@ -271,25 +271,35 @@ bool BranchOutputProgram::setupDefaultAudio(const obs_audio_info &)
     outputMutex.checkHeld(__func__);
 
     obs_log(LOG_INFO, "%s: Use master audio track No.1 for track 1", qUtf8Printable(name));
-    auto audioContext = &audios[0];
-    audioContext->mixIndex = 0;
-    audioContext->audio = obs_get_audio();
-    audioContext->streaming = true;
-    audioContext->recording = true;
-    audioContext->name = QTStr("MasterTrack%1").arg(1);
+    auto audio = obs_get_audio();
 
-    if (!audioContext->audio) {
+    if (!audio) {
         obs_log(LOG_ERROR, "%s: Audio creation failed", qUtf8Printable(name));
         releaseInfrastructureIfIdle();
         return false;
     }
 
+    {
+        MutexLock audioLocked(&audioMutex);
+        auto audioContext = &audios[0];
+        audioContext->mixIndex = 0;
+        audioContext->audio = audio;
+        audioContext->streaming = true;
+        audioContext->recording = true;
+        audioContext->name = QTStr("MasterTrack%1").arg(1);
+    }
+
     return true;
 }
 
-bool BranchOutputProgram::evaluateBlanking(obs_data_t *)
+BranchOutput::BlankingDecision BranchOutputProgram::decideBlanking(obs_data_t *)
 {
-    return false;
+    return {};
+}
+
+void BranchOutputProgram::applyBlanking(const BlankingDecision &)
+{
+    outputMutex.checkHeld(__func__);
 }
 
 BranchOutput::BlankingState BranchOutputProgram::getBlankingState() const

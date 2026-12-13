@@ -352,12 +352,6 @@ bool BranchOutput::someStreamingsAwaitingReconnectTimeout()
     return false;
 }
 
-bool BranchOutput::isAwaitingReconnectTimeout()
-{
-    OutputLock locked(outputMutex);
-    return someStreamingsAwaitingReconnectTimeout();
-}
-
 int BranchOutput::countEnabledStreamings(obs_data_t *settings)
 {
     int count = 0;
@@ -393,18 +387,6 @@ int BranchOutput::countActiveStreamings()
         }
     }
     return count;
-}
-
-bool BranchOutput::anyStreamingAlive()
-{
-    OutputLock locked(outputMutex);
-    return countAliveStreamings() > 0;
-}
-
-bool BranchOutput::anyStreamingActive()
-{
-    OutputLock locked(outputMutex);
-    return countActiveStreamings() > 0;
 }
 
 bool BranchOutput::hasEnabledStreamings(obs_data_t *settings)
@@ -589,6 +571,41 @@ bool BranchOutput::stopSingleStreamingOutputGracefully(size_t index)
     }
 
     return true;
+}
+
+void BranchOutput::monitorStreamingSlots()
+{
+    OutputLock locked(outputMutex);
+
+    for (size_t i = 0; i < MAX_SERVICES; i++) {
+        if (!streamings[i].active || !streamings[i].output) {
+            continue;
+        }
+        if (!obs_output_active(streamings[i].output) && !obs_output_reconnecting(streamings[i].output)) {
+            obs_log(LOG_INFO, "%s (%zu): Attempting reactivate the streaming output", qUtf8Printable(name), i);
+            reconnectStreamingOutput(i);
+        } else if (obs_output_reconnecting(streamings[i].output) && reconnectStallDetected(i)) {
+            // obs_output_stop() must not be called directly while reconnecting (crashes OBS), so the
+            // stalled slot is stopped through the graceful stop path, one slot per tick to avoid rapid
+            // state transitions. A later tick's startEligibleStreamings() restarts it.
+            obs_log(LOG_WARNING, "%s (%zu): Reconnect stalled, forcing graceful restart", qUtf8Printable(name), i);
+            // Latched first so that the graceful stop evaluates its reconnect-timeout gate in this tick;
+            // a detected stall implies reconnectAttemptingTimedOut(), so the gate is open.
+            streamings[i].stopping = true;
+            // FIXME: The output's stop (rtmp_stream_stop()) joins its in-flight connect thread, blocking
+            // the tick under outputMutex up to the OS connect timeout. Make the stop bounded or non-joining.
+            if (stopSingleStreamingOutputGracefully(i)) {
+                releaseInfrastructureIfIdle();
+            }
+            if (streamings[i].active) {
+                // The gate stayed closed because the reconnect moved on after detection (next retry or
+                // success). Nothing retries this stop, so the latch is cleared.
+                streamings[i].stopping = false;
+                obs_log(LOG_DEBUG, "%s (%zu): Reconnect moved on, stall stop canceled", qUtf8Printable(name), i);
+            }
+            return;
+        }
+    }
 }
 
 size_t BranchOutput::findStreamingSlotByHotkeyPairId(obs_hotkey_pair_id id) const
