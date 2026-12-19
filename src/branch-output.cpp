@@ -245,8 +245,10 @@ void BranchOutput::pinOutputLineup(obs_data_t *settings)
 
     for (size_t i = 0; i < MAX_SERVICES; i++) {
         auto propNameFormat = getIndexedPropNameFormat(i);
+        pinString(qUtf8Printable(propNameFormat.arg("service_type")));
         pinString(qUtf8Printable(propNameFormat.arg("server")));
         pinString(qUtf8Printable(propNameFormat.arg("key")));
+        pinString(qUtf8Printable(propNameFormat.arg("bearer_token")));
         pinBool(qUtf8Printable(propNameFormat.arg("use_auth")));
         pinString(qUtf8Printable(propNameFormat.arg("username")));
         pinString(qUtf8Printable(propNameFormat.arg("password")));
@@ -522,6 +524,24 @@ bool BranchOutput::ensureInfrastructure(obs_data_t *settings)
     // earlier in the properties, and the encoder sets its own defaults.
     OBSDataAutoRelease encoderSettings = obs_data_create();
     obs_data_apply(encoderSettings, settings);
+    if (hasEnabledWhipStreamings(settings)) {
+        // The encoder is shared by all outputs, so the WHIP rules (no B-frames, headers on each keyframe,
+        // no automatic keyframe interval) also apply to the RTMP slots and the recording.
+        OBSServiceAutoRelease whipService =
+            obs_service_create_private(STREAMING_SERVICE_WHIP, "Branch Output WHIP encoder settings", nullptr);
+        if (whipService) {
+            obs_service_apply_encoder_settings(whipService, encoderSettings, nullptr);
+        }
+        disableEncoderBFrames(video_encoder_id, encoderSettings);
+        // A WHIP slot that joins an encoder already running for another output waits for the next keyframe,
+        // and WHIP servers drop a publisher that sends no video within a few seconds.
+        if (limitAutoKeyframeInterval(video_encoder_id, encoderSettings, WHIP_KEYINT_SEC)) {
+            obs_log(
+                LOG_INFO, "%s: WHIP set the automatic keyframe interval to %d s", qUtf8Printable(name), WHIP_KEYINT_SEC
+            );
+        }
+        obs_log(LOG_INFO, "%s: Applied WHIP rules to the video encoder settings", qUtf8Printable(name));
+    }
     videoEncoder = obs_video_encoder_create(video_encoder_id, qUtf8Printable(name), encoderSettings, nullptr);
     if (!videoEncoder) {
         obs_log(LOG_ERROR, "%s: Video encoder creation failed", qUtf8Printable(name));
@@ -582,6 +602,10 @@ bool BranchOutput::ensureInfrastructure(obs_data_t *settings)
             MutexLock audioLocked(&audioMutex);
             audioContext->encoder = std::move(encoder);
         }
+    }
+
+    if (hasEnabledWhipStreamings(settings)) {
+        setupWhipAudioEncoder(audio_encoder_id, audio_bitrate);
     }
 
     infrastructureReady = true;
@@ -699,8 +723,10 @@ void BranchOutput::loadRecently(obs_data_t *settings, bool inheritCrop)
     if (recently_settings) {
         for (size_t i = 0; i < MAX_SERVICES; i++) {
             auto propNameFormat = getIndexedPropNameFormat(i);
+            obs_data_erase(recently_settings, qUtf8Printable(propNameFormat.arg("service_type")));
             obs_data_erase(recently_settings, qUtf8Printable(propNameFormat.arg("server")));
             obs_data_erase(recently_settings, qUtf8Printable(propNameFormat.arg("key")));
+            obs_data_erase(recently_settings, qUtf8Printable(propNameFormat.arg("bearer_token")));
             obs_data_erase(recently_settings, qUtf8Printable(propNameFormat.arg("use_auth")));
             obs_data_erase(recently_settings, qUtf8Printable(propNameFormat.arg("username")));
             obs_data_erase(recently_settings, qUtf8Printable(propNameFormat.arg("password")));
@@ -774,6 +800,9 @@ void BranchOutput::releaseInfrastructureIfIdle()
             audioContext->audio = nullptr;
             audioContext->encoder = nullptr;
         }
+
+        // Released after every capture above has closed its audio_t, for the same reason
+        whipAudioEncoder = nullptr;
     }
 
     // Stop the private video_t (joins its worker thread) before releasing the encoder, for

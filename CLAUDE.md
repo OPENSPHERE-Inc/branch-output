@@ -317,6 +317,12 @@ cmake --install build_x64 --component plugin-legacy --prefix release/Package-obs
 ### Modifying Streaming
 
 - Up to `MAX_SERVICES` (8) slots; build indexed property names with `getIndexedPropNameFormat()`.
+- A WHIP slot (`service_type` `whip_custom`) gets its audio from `whipAudioEncoder` (Opus, encoder
+  index 0 only) and never from `audios[]`. `ensureInfrastructure()` creates that encoder and applies
+  the WHIP video encoder rules (no B-frames, a 1 s keyframe interval in place of an automatic one)
+  when any enabled slot uses WHIP, so these rules also change the shared encoder of the other slots
+  and of the recording.
+  - A key that holds a credential is also erased in `loadRecently()`.
 
 ### Modifying Audio Handling
 

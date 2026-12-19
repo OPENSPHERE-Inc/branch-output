@@ -113,6 +113,9 @@ protected:
         std::atomic<uint64_t> startCount{0};
         bool active = false;
         bool stopping = false;
+        // Applied snapshot for which a WHIP setting error was last logged; the strong reference keeps its
+        // address from being reused by a later snapshot.
+        OBSData whipErrorSettings;
         OBSSignal outputStartingSignal;
         OBSSignal outputActivateSignal;
         OBSSignal outputReconnectSignal;
@@ -218,6 +221,10 @@ protected:
     // read with either held. Captures and encoders are created before audioMutex is taken.
     pthread_mutex_t audioMutex; // Recursive
     BranchOutputAudioContext audios[MAX_AUDIO_MIXES];
+    // Opus encoder of the WHIP streaming slots, which accept Opus only. It encodes the first streaming
+    // track, and is the encoder of that track when the selected audio encoder is already Opus.
+    // Exists only while an enabled slot uses WHIP. Written and read as an element of audios[].
+    OBSEncoderAutoRelease whipAudioEncoder;
 
     // Recording context, guarded by outputMutex except the start counts
     bool recordingActive;
@@ -466,6 +473,9 @@ protected:
     bool hasEnabledStreamings(obs_data_t *settings);
     bool isStreamingGroupEnabled(obs_data_t *settings);
     bool isStreamingEnabled(obs_data_t *settings, size_t index = 0);
+    bool isWhipStreaming(obs_data_t *settings, size_t index = 0);
+    bool hasEnabledWhipStreamings(obs_data_t *settings);
+    void setupWhipAudioEncoder(const char *audioEncoderId, long long audioBitrate);
 
     // Implemented in plugin-stream-recording.cpp
     bool validateRecordingFormat(obs_data_t *settings);

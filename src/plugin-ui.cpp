@@ -118,6 +118,11 @@ void BranchOutput::getDefaults(obs_data_t *defaults)
     obs_data_set_default_string(defaults, "video_encoder", videoEncoderId);
     obs_data_set_default_int(defaults, "audio_bitrate", audioBitrate);
     obs_data_set_default_bool(defaults, "streaming_enabled", false);
+    for (size_t i = 0; i < MAX_SERVICES; i++) {
+        obs_data_set_default_string(
+            defaults, qUtf8Printable(getIndexedPropNameFormat(i).arg("service_type")), STREAMING_SERVICE_CUSTOM
+        );
+    }
     obs_data_set_default_bool(defaults, "stream_recording", false);
     obs_data_set_default_bool(defaults, "use_profile_recording_path", false);
     obs_data_set_default_string(defaults, "audio_source", "master_track");
@@ -228,6 +233,8 @@ void BranchOutput::addPluginInfo(obs_properties_t *props)
     bfree(plugin_info_text);
 }
 
+static void updateServiceVisibility(obs_properties_t *props, obs_data_t *settings);
+
 // index 0: No prefix on prop names (for compatibility)
 // index 1~: "service_x." prefix on prop names
 void BranchOutput::createServiceProperties(obs_properties_t *props, size_t index, bool visible)
@@ -237,6 +244,27 @@ void BranchOutput::createServiceProperties(obs_properties_t *props, size_t index
     // Add gap line
     auto gap = obs_properties_add_text(props, qUtf8Printable(propNameFormat.arg("service_group")), "", OBS_TEXT_INFO);
     obs_property_set_visible(gap, visible);
+
+    auto serviceType = obs_properties_add_list(
+        props, qUtf8Printable(propNameFormat.arg("service_type")), obs_module_text("ServiceType"), OBS_COMBO_TYPE_LIST,
+        OBS_COMBO_FORMAT_STRING
+    );
+    obs_property_list_add_string(serviceType, obs_module_text("ServiceType.Custom"), STREAMING_SERVICE_CUSTOM);
+    auto whipItem =
+        obs_property_list_add_string(serviceType, obs_module_text("ServiceType.Whip"), STREAMING_SERVICE_WHIP);
+    if (!isWhipAvailable()) {
+        // Keep the item, so that a saved WHIP slot still shows its type
+        obs_property_list_item_disable(serviceType, whipItem, true);
+    }
+    obs_property_set_visible(serviceType, visible);
+    obs_property_set_modified_callback2(
+        serviceType,
+        [](void *, obs_properties_t *_props, obs_property_t *, obs_data_t *settings) {
+            updateServiceVisibility(_props, settings);
+            return true;
+        },
+        nullptr
+    );
 
     auto server = obs_properties_add_text(
         props, qUtf8Printable(propNameFormat.arg("server")), qUtf8Printable(QTStr("Server%1").arg(index + 1)),
@@ -248,6 +276,16 @@ void BranchOutput::createServiceProperties(obs_properties_t *props, size_t index
         props, qUtf8Printable(propNameFormat.arg("key")), obs_module_text("Key"), OBS_TEXT_PASSWORD
     );
     obs_property_set_visible(key, visible);
+
+    auto bearerToken = obs_properties_add_text(
+        props, qUtf8Printable(propNameFormat.arg("bearer_token")), obs_module_text("BearerToken"), OBS_TEXT_PASSWORD
+    );
+    obs_property_set_visible(bearerToken, false);
+
+    auto whipNote = obs_properties_add_text(
+        props, qUtf8Printable(propNameFormat.arg("whip_note")), obs_module_text("WhipNote"), OBS_TEXT_INFO
+    );
+    obs_property_set_visible(whipNote, false);
 
     auto useAuth = obs_properties_add_bool(
         props, qUtf8Printable(propNameFormat.arg("use_auth")), obs_module_text("UseAuthentication")
@@ -266,21 +304,8 @@ void BranchOutput::createServiceProperties(obs_properties_t *props, size_t index
 
     obs_property_set_modified_callback2(
         useAuth,
-        [](void *, obs_properties_t *_props, obs_property_t *_prop, obs_data_t *settings) {
-            size_t _index = 0;
-            auto useAuthPropName = obs_property_name(_prop);
-            sscanf(useAuthPropName, "use_auth_%zu", &_index);
-
-            auto _useAuth = obs_data_get_bool(settings, useAuthPropName);
-            auto count = (size_t)obs_data_get_int(settings, "service_count");
-
-            QString _propNameFormat = getIndexedPropNameFormat(_index);
-            obs_property_set_visible(
-                obs_properties_get(_props, qUtf8Printable(_propNameFormat.arg("username"))), _useAuth && _index < count
-            );
-            obs_property_set_visible(
-                obs_properties_get(_props, qUtf8Printable(_propNameFormat.arg("password"))), _useAuth && _index < count
-            );
+        [](void *, obs_properties_t *_props, obs_property_t *, obs_data_t *settings) {
+            updateServiceVisibility(_props, settings);
             return true;
         },
         nullptr
@@ -296,18 +321,30 @@ static void updateServiceVisibility(obs_properties_t *props, obs_data_t *setting
         QString propNameFormat = getIndexedPropNameFormat(i);
         bool visible = streamingEnabled && i < count;
         auto useAuth = obs_data_get_bool(settings, qUtf8Printable(propNameFormat.arg("use_auth")));
+        bool whip = !strcmp(
+            obs_data_get_string(settings, qUtf8Printable(propNameFormat.arg("service_type"))), STREAMING_SERVICE_WHIP
+        );
 
         obs_property_set_visible(
             obs_properties_get(props, qUtf8Printable(propNameFormat.arg("service_group"))), visible
         );
+        obs_property_set_visible(obs_properties_get(props, qUtf8Printable(propNameFormat.arg("service_type"))), visible);
         obs_property_set_visible(obs_properties_get(props, qUtf8Printable(propNameFormat.arg("server"))), visible);
-        obs_property_set_visible(obs_properties_get(props, qUtf8Printable(propNameFormat.arg("key"))), visible);
-        obs_property_set_visible(obs_properties_get(props, qUtf8Printable(propNameFormat.arg("use_auth"))), visible);
+        obs_property_set_visible(obs_properties_get(props, qUtf8Printable(propNameFormat.arg("key"))), visible && !whip);
         obs_property_set_visible(
-            obs_properties_get(props, qUtf8Printable(propNameFormat.arg("username"))), visible && useAuth
+            obs_properties_get(props, qUtf8Printable(propNameFormat.arg("use_auth"))), visible && !whip
         );
         obs_property_set_visible(
-            obs_properties_get(props, qUtf8Printable(propNameFormat.arg("password"))), visible && useAuth
+            obs_properties_get(props, qUtf8Printable(propNameFormat.arg("username"))), visible && !whip && useAuth
+        );
+        obs_property_set_visible(
+            obs_properties_get(props, qUtf8Printable(propNameFormat.arg("password"))), visible && !whip && useAuth
+        );
+        obs_property_set_visible(
+            obs_properties_get(props, qUtf8Printable(propNameFormat.arg("bearer_token"))), visible && whip
+        );
+        obs_property_set_visible(
+            obs_properties_get(props, qUtf8Printable(propNameFormat.arg("whip_note"))), visible && whip
         );
     }
 }

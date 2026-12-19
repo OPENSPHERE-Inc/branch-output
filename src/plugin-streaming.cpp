@@ -66,6 +66,14 @@ obs_data_t *BranchOutput::createStreamingSettings(obs_data_t *settings, size_t i
         obs_data_set_string(
             streamingSettings, "password", obs_data_get_string(settings, qUtf8Printable(propNameFormat.arg("password")))
         );
+        obs_data_set_string(
+            streamingSettings, "service_type",
+            obs_data_get_string(settings, qUtf8Printable(propNameFormat.arg("service_type")))
+        );
+        obs_data_set_string(
+            streamingSettings, "bearer_token",
+            obs_data_get_string(settings, qUtf8Printable(propNameFormat.arg("bearer_token")))
+        );
     }
 
     QString server = obs_data_get_string(streamingSettings, "server");
@@ -90,8 +98,48 @@ bool BranchOutput::createStreamingOutput(obs_data_t *settings, size_t index)
     OBSDataAutoRelease streamingSettings = createStreamingSettings(settings, index);
     auto &ctx = streamings[index];
 
-    // Create service - We always use "rtmp_custom" as service
-    ctx.service = obs_service_create("rtmp_custom", qUtf8Printable(name), streamingSettings, nullptr);
+    // Create service - "rtmp_custom" (RTMP / SRT / RIST / FTL, selected by the URL) or "whip_custom"
+    const char *serviceId = STREAMING_SERVICE_CUSTOM;
+    if (isWhipStreaming(settings, index)) {
+        // The interval timer retries a slot that did not start on every tick, so a WHIP setting error is
+        // logged once per applied settings snapshot.
+        bool logError = ctx.whipErrorSettings.Get() != settings;
+        ctx.whipErrorSettings = settings;
+
+        if (!isWhipAvailable()) {
+            if (logError) {
+                obs_log(
+                    LOG_ERROR, "%s (%zu): WHIP is not available in this OBS Studio (obs-webrtc is missing)",
+                    qUtf8Printable(name), index
+                );
+            }
+            return false;
+        }
+
+        if (!whipAudioEncoder) {
+            if (logError) {
+                obs_log(LOG_ERROR, "%s (%zu): No Opus audio encoder for WHIP streaming", qUtf8Printable(name), index);
+            }
+            return false;
+        }
+
+        auto videoCodec = obs_encoder_get_codec(videoEncoder);
+        if (!outputSupportsVideoCodec(WHIP_OUTPUT_ID, videoCodec)) {
+            if (logError) {
+                obs_log(
+                    LOG_ERROR, "%s (%zu): WHIP does not support the video codec '%s' (supported: %s)",
+                    qUtf8Printable(name), index, videoCodec ? videoCodec : "",
+                    obs_get_output_supported_video_codecs(WHIP_OUTPUT_ID)
+                );
+            }
+            return false;
+        }
+
+        ctx.whipErrorSettings = nullptr;
+        serviceId = STREAMING_SERVICE_WHIP;
+    }
+
+    ctx.service = obs_service_create(serviceId, qUtf8Printable(name), streamingSettings, nullptr);
     if (!ctx.service) {
         obs_log(LOG_ERROR, "%s: Streaming %zu service creation failed", qUtf8Printable(name), index);
         return false;
@@ -133,32 +181,40 @@ void BranchOutput::startStreamingOutput(size_t index)
     }
 
     size_t encIndex = 0;
-    for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
-        auto audioContext = &audios[i];
-        if (!audioContext->encoder || !audioContext->streaming) {
-            continue;
+    if (!strcmp(obs_output_get_id(streamings[index].output), WHIP_OUTPUT_ID)) {
+        // whip_output sends Opus from audio encoder 0 only
+        if (whipAudioEncoder) {
+            obs_output_set_audio_encoder(streamings[index].output, whipAudioEncoder, encIndex++);
+        }
+    } else {
+        for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
+            auto audioContext = &audios[i];
+            if (!audioContext->encoder || !audioContext->streaming) {
+                continue;
+            }
+
+            obs_output_set_audio_encoder(streamings[index].output, audioContext->encoder, encIndex++);
         }
 
-        obs_output_set_audio_encoder(streamings[index].output, audioContext->encoder, encIndex++);
+        if (!encIndex) {
+            // No audio encoder -> fallback first available encoder
+            for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
+                auto audioContext = &audios[i];
+                if (audioContext->encoder) {
+                    obs_log(
+                        LOG_WARNING, "%s (%zu): No audio encoder selected for streaming output, using track %d",
+                        qUtf8Printable(name), index, i + 1
+                    );
+                    obs_output_set_audio_encoder(streamings[index].output, audioContext->encoder, encIndex++);
+                    break;
+                }
+            }
+        }
     }
 
     if (!encIndex) {
-        // No audio encoder -> fallback first available encoder
-        for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
-            auto audioContext = &audios[i];
-            if (audioContext->encoder) {
-                obs_log(
-                    LOG_WARNING, "%s (%zu): No audio encoder selected for streaming output, using track %d",
-                    qUtf8Printable(name), index, i + 1
-                );
-                obs_output_set_audio_encoder(streamings[index].output, audioContext->encoder, encIndex++);
-                break;
-            }
-        }
-        if (!encIndex) {
-            obs_log(LOG_ERROR, "%s (%zu): No audio encoder for streaming output", qUtf8Printable(name), index);
-            return;
-        }
+        obs_log(LOG_ERROR, "%s (%zu): No audio encoder for streaming output", qUtf8Printable(name), index);
+        return;
     }
 
     obs_output_set_video_encoder(streamings[index].output, videoEncoder);
@@ -415,6 +471,88 @@ bool BranchOutput::isStreamingEnabled(obs_data_t *settings, size_t index)
     }
     auto propNameFormat = getIndexedPropNameFormat(index);
     return !!strlen(obs_data_get_string(settings, qUtf8Printable(propNameFormat.arg("server"))));
+}
+
+bool BranchOutput::isWhipStreaming(obs_data_t *settings, size_t index)
+{
+    auto propNameFormat = getIndexedPropNameFormat(index);
+    return !strcmp(
+        obs_data_get_string(settings, qUtf8Printable(propNameFormat.arg("service_type"))), STREAMING_SERVICE_WHIP
+    );
+}
+
+// True when the streaming group is on and an enabled slot uses WHIP. Decides whether the infrastructure
+// gets the Opus encoder and the WHIP video encoder rules, for all enabled slots, so that a slot started
+// later on its own finds them.
+bool BranchOutput::hasEnabledWhipStreamings(obs_data_t *settings)
+{
+    if (!obs_data_get_bool(settings, "streaming_enabled")) {
+        return false;
+    }
+    for (size_t i = 0; i < MAX_SERVICES; i++) {
+        if (isStreamingEnabled(settings, i) && isWhipStreaming(settings, i)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Called by ensureInfrastructure() after the audio encoders are created. A failure is logged only: the
+// WHIP slots then fail to start, and the other outputs run.
+void BranchOutput::setupWhipAudioEncoder(const char *audioEncoderId, long long audioBitrate)
+{
+    outputMutex.checkHeld(__func__);
+
+    // The first streaming track, else the first track: the same choice as startStreamingOutput()
+    BranchOutputAudioContext *audioContext = nullptr;
+    for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
+        if (audios[i].encoder && audios[i].streaming) {
+            audioContext = &audios[i];
+            break;
+        }
+    }
+    if (!audioContext) {
+        for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
+            if (audios[i].encoder) {
+                audioContext = &audios[i];
+                break;
+            }
+        }
+    }
+    if (!audioContext) {
+        obs_log(LOG_ERROR, "%s: No audio track for WHIP streaming", qUtf8Printable(name));
+        return;
+    }
+
+    OBSEncoderAutoRelease encoder;
+    const char *codec = obs_get_encoder_codec(audioEncoderId);
+    if (codec && !strcmp(codec, "opus")) {
+        // The selected encoder is already Opus: share it
+        encoder = obs_encoder_get_ref(audioContext->encoder);
+    } else {
+        OBSDataAutoRelease opusSettings = obs_encoder_defaults(OPUS_AUDIO_ENCODER_ID);
+        if (opusSettings) {
+            obs_data_set_int(opusSettings, "bitrate", audioBitrate);
+        }
+        encoder = obs_audio_encoder_create(
+            OPUS_AUDIO_ENCODER_ID, qUtf8Printable(QString("%1 (WHIP)").arg(audioContext->name)), opusSettings,
+            audioContext->mixIndex, nullptr
+        );
+        if (!encoder) {
+            obs_log(LOG_ERROR, "%s: Opus audio encoder creation failed for WHIP streaming", qUtf8Printable(name));
+            return;
+        }
+        obs_encoder_set_audio(encoder, audioContext->audio);
+    }
+
+    {
+        MutexLock audioLocked(&audioMutex);
+        whipAudioEncoder = std::move(encoder);
+    }
+
+    obs_log(
+        LOG_INFO, "%s: WHIP streaming uses Opus audio from %s", qUtf8Printable(name), qUtf8Printable(audioContext->name)
+    );
 }
 
 // Caller must call ensureInfrastructure() before this function to set up

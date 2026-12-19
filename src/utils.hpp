@@ -404,3 +404,99 @@ inline const char *getProfileRecordingPath(config_t *config = obs_frontend_get_p
         return config_get_string(config, "SimpleOutput", "FilePath");
     }
 }
+
+#define STREAMING_SERVICE_CUSTOM "rtmp_custom"
+#define STREAMING_SERVICE_WHIP "whip_custom"
+#define WHIP_OUTPUT_ID "whip_output"
+#define OPUS_AUDIO_ENCODER_ID "ffmpeg_opus"
+#define WHIP_KEYINT_SEC 1
+
+// True when obs-webrtc has registered both the WHIP service and the WHIP output.
+// Some builds of OBS Studio (for example some Linux packages) do not include obs-webrtc.
+inline bool isWhipAvailable()
+{
+    const char *id = nullptr;
+
+    bool serviceFound = false;
+    for (size_t i = 0; obs_enum_service_types(i, &id); i++) {
+        if (!strcmp(id, STREAMING_SERVICE_WHIP)) {
+            serviceFound = true;
+            break;
+        }
+    }
+    if (!serviceFound) {
+        return false;
+    }
+
+    for (size_t i = 0; obs_enum_output_types(i, &id); i++) {
+        if (!strcmp(id, WHIP_OUTPUT_ID)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// True when the output type lists the codec in its encoded video codecs (such as "h264;av1").
+inline bool outputSupportsVideoCodec(const char *outputId, const char *codec)
+{
+    const char *codecs = obs_get_output_supported_video_codecs(outputId);
+    if (!codecs || !codec) {
+        return false;
+    }
+    return QString(codecs).split(';', Qt::SkipEmptyParts).contains(QString(codec));
+}
+
+// Turns off B-frames in the settings of the video encoder, for the encoders that do not read "bf".
+// The type of "bframes" differs: Apple VideoToolbox uses a bool, QSV uses an int.
+inline void disableEncoderBFrames(const char *encoderId, obs_data_t *encoderSettings)
+{
+    obs_properties_t *props = obs_get_encoder_properties(encoderId);
+    if (!props) {
+        return;
+    }
+
+    auto bframes = obs_properties_get(props, "bframes");
+    if (bframes) {
+        switch (obs_property_get_type(bframes)) {
+        case OBS_PROPERTY_BOOL:
+            obs_data_set_bool(encoderSettings, "bframes", false);
+            break;
+        case OBS_PROPERTY_INT:
+            obs_data_set_int(encoderSettings, "bframes", 0);
+            break;
+        default:
+            break;
+        }
+    }
+
+    obs_properties_destroy(props);
+}
+
+// Replace an automatic keyframe interval (keyint_sec 0) with seconds. Returns true when it was replaced.
+inline bool limitAutoKeyframeInterval(const char *encoderId, obs_data_t *encoderSettings, long long seconds)
+{
+    obs_properties_t *props = obs_get_encoder_properties(encoderId);
+    if (!props) {
+        return false;
+    }
+
+    bool replaced = false;
+    auto keyint = obs_properties_get(props, "keyint_sec");
+    if (keyint && obs_property_get_type(keyint) == OBS_PROPERTY_INT) {
+        // Without a user value, the encoder's own default applies when the encoder is created.
+        OBSDataAutoRelease defaults = obs_encoder_defaults(encoderId);
+        long long value;
+        if (obs_data_has_user_value(encoderSettings, "keyint_sec")) {
+            value = obs_data_get_int(encoderSettings, "keyint_sec");
+        } else {
+            value = obs_data_get_int(defaults, "keyint_sec");
+        }
+        if (value == 0) {
+            obs_data_set_int(encoderSettings, "keyint_sec", seconds);
+            replaced = true;
+        }
+    }
+
+    obs_properties_destroy(props);
+    return replaced;
+}

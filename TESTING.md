@@ -281,3 +281,25 @@ that it can affect.
     or into `<OBS>\plugins\` of portable OBS 33 or later, and the zip of the package for OBS
     30.1–32.x into the OBS folder, makes OBS load the plugin.
 
+- Verify WHIP streaming, for both a filter and a Program Output, with a WHIP server such as
+  MediaMTX (`https://<host>:8889/<path>/whip`), and play the stream back from the server.
+  - Set a slot's Service Type to WHIP: the slot shows Server and Bearer Token and hides Stream Key
+    and Use Authentication; setting it back to Custom shows them again.
+  - With the selected audio encoder AAC, the log shows `WHIP streaming uses Opus audio from ...`
+    and the stream plays with sound; with Opus selected, no second encoder is created.
+  - Run a WHIP slot and an RTMP slot of the same output together, and record at the same time:
+    all three work, and the log shows `Applied WHIP rules to the video encoder settings`.
+  - Check the B-frames on x264, NVENC, QSV, AMF, and Apple VideoToolbox: the WHIP playback shows
+    no stutter or reordered frames, and ffprobe of the recording shows no B-frames.
+  - With x264 at an automatic keyframe interval (Keyframe Interval 0), record and run the WHIP slot
+    together: the log shows `WHIP set the automatic keyframe interval to 1 s`, the WHIP session
+    stays connected, and a keyframe interval set by the user is kept.
+  - With a video encoder whose codec WHIP does not accept (such as ProRes), the WHIP slot does
+    not start and the log names the codec; the other slots and the recording run.
+  - Check a server that needs a bearer token, with the right token and with a wrong one.
+  - Stop the server while streaming and start it again: the slot reconnects, or the interval
+    timer restarts it, and OBS does not freeze or crash. Check also a stop and a settings change
+    while the WHIP slot is still connecting.
+  - On an OBS Studio build without obs-webrtc, the WHIP item is disabled, and a saved WHIP slot
+    logs that WHIP is not available and does not start.
+  - Check on a 44.1 kHz OBS profile.
