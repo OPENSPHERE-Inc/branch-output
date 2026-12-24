@@ -293,9 +293,26 @@ that it can affect.
     no stutter or reordered frames, and ffprobe of the recording shows no B-frames.
   - With x264 at an automatic keyframe interval (Keyframe Interval 0), record and run the WHIP slot
     together: the log shows `WHIP set the automatic keyframe interval to 1 s`, the WHIP session
-    stays connected, and a keyframe interval set by the user is kept.
+    stays connected, and a keyframe interval set by the user is kept. The same line appears with
+    Apple VideoToolbox when the user has set no keyframe interval (its default is 2 s).
+  - With NVENC HEVC or AV1 and the Ultra High Quality tuning, the log shows `WHIP changed the
+    encoder tuning from uhq to hq`, and the received video has no B-frames.
+  - With AAC at a bit rate above 256 kbps per channel (such as 320 kbps on a mono profile), record
+    and run the WHIP slot together: the log shows `WHIP lowered the Opus audio bit rate`, both run,
+    and turning each off in the dock still works.
+  - With Opus selected at a bit rate above 256 kbps per channel (such as 640 kbps in stereo), the log
+    shows `Lowered the Opus audio bit rate`, and the WHIP slot and the recording run.
+  - Record with a WHIP slot turned off in the dock: the recording has no pause button, its pause
+    hotkey does nothing, and the WHIP slot streams when it is turned on. With a collapsed source and
+    the option that suspends the recording, the recording is suspended, not paused, and the WHIP slot
+    streams after the source is back.
+  - With custom audio whose only source was deleted, the WHIP slot does not start, and the log shows
+    `No audio track for WHIP streaming` once per applied settings change.
+  - With 5.1 audio in OBS, the WHIP slot does not start and the log names the channel count.
   - With a video encoder whose codec WHIP does not accept (such as ProRes), the WHIP slot does
-    not start and the log names the codec; the other slots and the recording run.
+    not start and the log names the codec once per applied settings change; the other slots and the
+    recording run, without the WHIP video encoder rules. With the WHIP slot as the only output, no
+    other plugin line repeats every second.
   - Check a server that needs a bearer token, with the right token and with a wrong one.
   - Stop the server while streaming and start it again: the slot reconnects, or the interval
     timer restarts it, and OBS does not freeze or crash. Check also a stop and a settings change

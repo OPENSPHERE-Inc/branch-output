@@ -25,6 +25,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <util/config-file.h>
 #include <util/dstr.h>
 
+#include <algorithm>
 #include <optional>
 
 #include <QString>
@@ -409,6 +410,7 @@ inline const char *getProfileRecordingPath(config_t *config = obs_frontend_get_p
 #define STREAMING_SERVICE_WHIP "whip_custom"
 #define WHIP_OUTPUT_ID "whip_output"
 #define OPUS_AUDIO_ENCODER_ID "ffmpeg_opus"
+#define OPUS_MAX_KBPS_PER_CHANNEL 256
 #define WHIP_KEYINT_SEC 1
 
 // True when obs-webrtc has registered both the WHIP service and the WHIP output.
@@ -446,6 +448,28 @@ inline bool outputSupportsVideoCodec(const char *outputId, const char *codec)
     return QString(codecs).split(';', Qt::SkipEmptyParts).contains(QString(codec));
 }
 
+inline bool isOpusEncoder(const char *encoderId)
+{
+    const char *codec = obs_get_encoder_codec(encoderId);
+    return codec && !strcmp(codec, "opus");
+}
+
+// libopus does not open above this bit rate, while the encoders of OBS offer higher ones.
+inline long long limitOpusBitrate(long long kbps, size_t channels)
+{
+    return std::min(kbps, (long long)channels * OPUS_MAX_KBPS_PER_CHANNEL);
+}
+
+// obs-nvenc raises "bf" to 4 for the Ultra High Quality tuning. Returns true when it was replaced.
+inline bool replaceUhqTune(obs_data_t *encoderSettings)
+{
+    if (strcmp(obs_data_get_string(encoderSettings, "tune"), "uhq")) {
+        return false;
+    }
+    obs_data_set_string(encoderSettings, "tune", "hq");
+    return true;
+}
+
 // Turns off B-frames in the settings of the video encoder, for the encoders that do not read "bf".
 // The type of "bframes" differs: Apple VideoToolbox uses a bool, QSV uses an int.
 inline void disableEncoderBFrames(const char *encoderId, obs_data_t *encoderSettings)
@@ -472,7 +496,8 @@ inline void disableEncoderBFrames(const char *encoderId, obs_data_t *encoderSett
     obs_properties_destroy(props);
 }
 
-// Replace an automatic keyframe interval (keyint_sec 0) with seconds. Returns true when it was replaced.
+// Replace a keyframe interval that is automatic (keyint_sec 0), or that the user did not set and is longer
+// than seconds by the encoder's default, with seconds. Returns true when it was replaced.
 inline bool limitAutoKeyframeInterval(const char *encoderId, obs_data_t *encoderSettings, long long seconds)
 {
     obs_properties_t *props = obs_get_encoder_properties(encoderId);
@@ -483,15 +508,15 @@ inline bool limitAutoKeyframeInterval(const char *encoderId, obs_data_t *encoder
     bool replaced = false;
     auto keyint = obs_properties_get(props, "keyint_sec");
     if (keyint && obs_property_get_type(keyint) == OBS_PROPERTY_INT) {
-        // Without a user value, the encoder's own default applies when the encoder is created.
-        OBSDataAutoRelease defaults = obs_encoder_defaults(encoderId);
-        long long value;
+        bool replace;
         if (obs_data_has_user_value(encoderSettings, "keyint_sec")) {
-            value = obs_data_get_int(encoderSettings, "keyint_sec");
+            replace = obs_data_get_int(encoderSettings, "keyint_sec") == 0;
         } else {
-            value = obs_data_get_int(defaults, "keyint_sec");
+            OBSDataAutoRelease defaults = obs_encoder_defaults(encoderId);
+            long long value = obs_data_get_int(defaults, "keyint_sec");
+            replace = value == 0 || value > seconds;
         }
-        if (value == 0) {
+        if (replace) {
             obs_data_set_int(encoderSettings, "keyint_sec", seconds);
             replaced = true;
         }

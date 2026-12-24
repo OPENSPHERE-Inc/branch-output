@@ -533,6 +533,9 @@ bool BranchOutput::ensureInfrastructure(obs_data_t *settings)
             obs_service_apply_encoder_settings(whipService, encoderSettings, nullptr);
         }
         disableEncoderBFrames(video_encoder_id, encoderSettings);
+        if (replaceUhqTune(encoderSettings)) {
+            obs_log(LOG_INFO, "%s: WHIP changed the encoder tuning from uhq to hq", qUtf8Printable(name));
+        }
         // A WHIP slot that joins an encoder already running for another output waits for the next keyframe,
         // and WHIP servers drop a publisher that sends no video within a few seconds.
         if (limitAutoKeyframeInterval(video_encoder_id, encoderSettings, WHIP_KEYINT_SEC)) {
@@ -578,6 +581,16 @@ bool BranchOutput::ensureInfrastructure(obs_data_t *settings)
     //--- Setup audio encoder ---//
     auto audio_encoder_id = obs_data_get_string(settings, "audio_encoder");
     auto audio_bitrate = obs_data_get_int(settings, "audio_bitrate");
+    if (isOpusEncoder(audio_encoder_id)) {
+        auto opusBitrate = limitOpusBitrate(audio_bitrate, get_audio_channels(ai.speakers));
+        if (opusBitrate < audio_bitrate) {
+            obs_log(
+                LOG_WARNING, "%s: Lowered the Opus audio bit rate from %lld to %lld kbps", qUtf8Printable(name),
+                audio_bitrate, opusBitrate
+            );
+            audio_bitrate = opusBitrate;
+        }
+    }
     OBSDataAutoRelease audio_encoder_settings = obs_encoder_defaults(audio_encoder_id);
     obs_data_set_int(audio_encoder_settings, "bitrate", audio_bitrate);
 
@@ -628,7 +641,7 @@ void BranchOutput::startOutput(obs_data_t *settings, int interlockType)
         // Force release references
         stopAllOutputs();
 
-        bool streamingEligible = isStreamingGroupEnabled(settings) && isAnyStreamingUserEnabled(settings);
+        bool streamingEligible = isStreamingGroupEnabled(settings) && hasStartableStreamings(settings);
         bool recordingEligible = isRecordingEnabled(settings) && isRecordingUserEnabled();
         bool replayBufferEligible = isReplayBufferEnabled(settings) && isReplayBufferUserEnabled();
         if (interlockType == INTERLOCK_TYPE_INDIVIDUAL) {
@@ -1200,8 +1213,8 @@ void BranchOutput::onIntervalTimerTimeout()
                 // outputs when an unconfigured type matches first.
                 auto applied = appliedSettings.get();
                 bool anyStarted = false;
-                if (isAnyStreamingUserEnabled(applied) && obs_frontend_streaming_active() &&
-                    isStreamingGroupEnabled(applied)) {
+                if (obs_frontend_streaming_active() && isStreamingGroupEnabled(applied) &&
+                    hasStartableStreamings(applied)) {
                     anyStarted |= startStreamingIndividual(applied);
                 }
                 if (isRecordingUserEnabled() && obs_frontend_recording_active() && isRecordingEnabled(applied)) {
@@ -1251,8 +1264,8 @@ void BranchOutput::onIntervalTimerTimeout()
                 }
                 bool anyStarted = false;
                 for (size_t i = 0; i < MAX_SERVICES; i++) {
-                    if (isStreamingUserEnabled(i) && !state.streamingSlotActive[i] && isStreamingEnabled(settings, i) &&
-                        isStreamingGroupEnabled(settings)) {
+                    if (isStreamingUserEnabled(i) && !state.streamingSlotActive[i] &&
+                        isStreamingGroupEnabled(settings) && canStartStreaming(settings, i)) {
                         if (startSingleStreamingIndividual(settings, i)) {
                             anyStarted = true;
                         }

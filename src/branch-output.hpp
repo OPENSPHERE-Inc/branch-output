@@ -113,9 +113,6 @@ protected:
         std::atomic<uint64_t> startCount{0};
         bool active = false;
         bool stopping = false;
-        // Applied snapshot for which a WHIP setting error was last logged; the strong reference keeps its
-        // address from being reused by a later snapshot.
-        OBSData whipErrorSettings;
         OBSSignal outputStartingSignal;
         OBSSignal outputActivateSignal;
         OBSSignal outputReconnectSignal;
@@ -225,6 +222,9 @@ protected:
     // track, and is the encoder of that track when the selected audio encoder is already Opus.
     // Exists only while an enabled slot uses WHIP. Written and read as an element of audios[].
     OBSEncoderAutoRelease whipAudioEncoder;
+    // Applied snapshot for which a WHIP error was last logged; the strong reference keeps its address from
+    // being reused by a later snapshot. UI thread only.
+    OBSData whipErrorSettings;
 
     // Recording context, guarded by outputMutex except the start counts
     bool recordingActive;
@@ -379,6 +379,7 @@ protected:
     void reconnectStreamingOutput(size_t index = 0);
     // Needs ensureInfrastructure() first. True if any streaming output is active on return.
     bool createAndStartStreamingOutputs(obs_data_t *settings);
+    void setupWhipAudioEncoder(const char *audioEncoderId, long long audioBitrate);
     bool stopAllStreamingOutputsGracefully();
     bool stopSingleStreamingOutputGracefully(size_t index);
 
@@ -459,7 +460,6 @@ protected:
 
     // Implemented in plugin-streaming.cpp
     bool isAnyStreamingUserEnabled() const;
-    bool isAnyStreamingUserEnabled(obs_data_t *settings);
     std::optional<CropRect> calculateCrop(uint32_t srcWidth, uint32_t srcHeight, obs_data_t *settings);
     QString applyFilenameFormatArgs(const QString &format, bool noSpace);
     QString
@@ -475,7 +475,14 @@ protected:
     bool isStreamingEnabled(obs_data_t *settings, size_t index = 0);
     bool isWhipStreaming(obs_data_t *settings, size_t index = 0);
     bool hasEnabledWhipStreamings(obs_data_t *settings);
-    void setupWhipAudioEncoder(const char *audioEncoderId, long long audioBitrate);
+    // The reason why no WHIP slot can start with the settings, or an empty string.
+    QString findWhipStartError(obs_data_t *settings);
+    bool hasUsableAudioTrack(obs_data_t *settings);
+    void logWhipError(obs_data_t *settings, const QString &error);
+    // UI thread only. True when the slot is enabled and can start; logs why a WHIP slot cannot.
+    bool canStartStreaming(obs_data_t *settings, size_t index);
+    // UI thread only. True when a slot that can start is toggled on.
+    bool hasStartableStreamings(obs_data_t *settings);
 
     // Implemented in plugin-stream-recording.cpp
     bool validateRecordingFormat(obs_data_t *settings);
