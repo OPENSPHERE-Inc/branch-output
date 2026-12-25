@@ -317,6 +317,20 @@ cmake --install build_x64 --component plugin-legacy --prefix release/Package-obs
 ### Modifying Streaming
 
 - Up to `MAX_SERVICES` (8) slots; build indexed property names with `getIndexedPropNameFormat()`.
+- A WHIP slot (`service_type` `whip_custom`) gets its audio from `whipAudioEncoder` (Opus, encoder
+  index 0 only) and never from `audios[]`. `ensureInfrastructure()` creates that encoder and applies
+  the WHIP video encoder rules (no B-frames, no `uhq` tuning, a 1 s keyframe interval unless the
+  user set one) when an enabled slot uses WHIP that can start, so these rules also change the shared
+  encoder of the other slots and of the recording.
+  - Put a check of whether WHIP can start into `findWhipStartError()`, which needs no
+    infrastructure. A check that fails only after `ensureInfrastructure()` rebuilds and releases the
+    infrastructure on every timer tick.
+  - Do not pause the recording while `whipAudioEncoder` exists, even with every WHIP slot turned off
+    in the dock: the pause shifts the timestamps of the shared video encoder only, and libobs then
+    drops every packet of a WHIP slot that starts later.
+  - `hasUsableAudioTrack()` follows the track selection of `ensureInfrastructure()`: change both
+    together.
+  - A key that holds a credential is also erased in `loadRecently()`.
 
 ### Modifying Audio Handling
 
@@ -331,7 +345,8 @@ cmake --install build_x64 --component plugin-legacy --prefix release/Package-obs
 - With `suspend_recording_when_source_collapsed` on a filter, `recordingPending` holds a recording
   back while its source is collapsed.
   - Do not pause the recording for a collapse while a streaming slot or the replay buffer is
-    active, or while the video encoder has a frame rate divisor; suspend it
+    active, while `whipAudioEncoder` exists, or while the video encoder has a frame rate divisor;
+    suspend it
     (`stopRecordingOutput(true)`) instead. libobs pauses the encoder, which those outputs share,
     and an encoder with a frame rate divisor can miss the unpause and then drop all video.
   - A handled collapse leaves the recording paused or suspended, and pending either way. When it

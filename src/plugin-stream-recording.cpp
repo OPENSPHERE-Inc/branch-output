@@ -260,8 +260,9 @@ bool BranchOutput::pauseRecordingForCollapse()
     }
 
     // libobs pauses the encoders, which the replay buffer shares, and a CPU encoder with a frame
-    // rate divisor may never finish unpausing.
-    if (replayBufferActive || (videoEncoder && obs_encoder_get_frame_rate_divisor(videoEncoder) > 1)) {
+    // rate divisor may never finish unpausing. For WHIP, see canPauseRecording().
+    if (replayBufferActive || whipAudioEncoder ||
+        (videoEncoder && obs_encoder_get_frame_rate_divisor(videoEncoder) > 1)) {
         obs_log(
             LOG_INFO, "%s: The source resolution is corrupted, Attempting suspend the recording output",
             qUtf8Printable(name)
@@ -450,7 +451,9 @@ bool BranchOutput::canPauseRecording()
     outputMutex.checkHeld(__func__);
 
     // Pausing recording will be disabled when some streamings are active.
-    return countActiveStreamings() == 0 && !recordingPending;
+    // A pause shifts the timestamps of the shared video encoder but not those of the WHIP Opus encoder,
+    // and libobs then drops every packet of a WHIP slot started later, so WHIP rules out any pause.
+    return countActiveStreamings() == 0 && !recordingPending && !whipAudioEncoder;
 }
 
 bool BranchOutput::canAddChapterToRecording()
@@ -536,8 +539,7 @@ bool BranchOutput::pauseRecording()
     {
         OutputLock locked(outputMutex);
 
-        if (!recordingActive || !recordingOutput || countActiveStreamings() > 0) {
-            // Can't pause when some streamings are active
+        if (!recordingActive || !recordingOutput || !canPauseRecording()) {
             return false;
         }
 
