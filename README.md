@@ -24,6 +24,7 @@ More reliable and proper audio handling.
 
 - Added “Branch Output” to source or scene effect filters.
 - One stream per Branch Output filter can be sent with dedicated encoding settings.
+- WHIP (WebRTC) streaming, with one Opus audio track (Requires an OBS Studio build that includes obs-webrtc)
 - Multiple Branch Outputs can be added to a single source or scene (as PC specs allow)
 - Branch Output Selectable audio source for each filter (filter audio, any source audio, audio tracks 1-6)
 - Automatically reconnects when disconnected
@@ -129,6 +130,11 @@ in the API reference first, because their path may change.
 
 1. Add "Branch Output" as effect filters to any "Source" or "Scene" (NOTE: "Scene" has no audio defaultly)
 2. Input server URL and stream key. The server URL can be RTMP or SRT etc. like OBS's custom stream settings.
+
+   To stream with WHIP, first set **Service Type** to **WHIP (WebRTC)**. Then input the WHIP endpoint
+   URL (`https://...`) as the server URL and, if the server requires it, the **Bearer Token** instead
+   of the stream key.
+
 3. Choose audio source. Un-checked custom audio source means use filter audio as source (NOTE: "Scene"
    must has custom audio source for it's sound)
 
@@ -177,6 +183,9 @@ There are two ways, depending on what you need.
 2. In the window that opens, check **Streaming** and choose the number of platforms in
    **Stream Count** (up to 8). For each platform, enter the server URL in **Streaming 1 Server**,
    **Streaming 2 Server**, and so on, and the stream key in the **Stream Key** below it.
+   - For WHIP, first set the platform's **Service Type** to **WHIP (WebRTC)**. Then enter the WHIP
+     endpoint URL as the server and, if the server requires it, the **Bearer Token** instead of the
+     stream key.
 3. Set up the audio and video encoders, and click **OK**.
 
 The streams start according to the Status Dock's **Interlock** setting. Choose **Streaming** to

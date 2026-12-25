@@ -307,6 +307,8 @@ void BranchOutput::reconnectStreamingOutput(size_t index)
     if (streamings[index].active) {
         obs_output_stop(streamings[index].output);
 
+        // FIXME: Starting a whip_output joins its previous stop thread, which blocks the UI thread under outputMutex
+        // while the HTTP DELETE gets no response. Delay the start until that stop has finished.
         if (!obs_output_start(streamings[index].output)) {
             obs_log(LOG_ERROR, "%s (%zu): Reconnect streaming output failed", qUtf8Printable(name), index);
         }
